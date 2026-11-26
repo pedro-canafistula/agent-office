@@ -1,0 +1,4 @@
+/* Pop-out chat window (/chat): one manager chat filling the window. Colors, messages and cards come from style.css. */
+.popout .chat { flex: 1; width: auto !important; min-height: 0; border: 0; }
+.popout .chat-head { cursor: default; }
+.popout .chat-head h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

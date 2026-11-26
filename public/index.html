@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Escritório de Agentes</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Escritório de Agentes</h1>
+      <span id="conn" class="conn off">desconectado</span>
+    </div>
+    <div class="top-actions">
+      <button type="button" id="tasks-pill" class="pill task-pill" hidden title="Abrir o mural de tarefas"></button>
+      <span id="slots" class="pill" title="Especialistas trabalhando ao mesmo tempo"></span>
+      <label class="case-pick">Caso
+        <select id="case-select" aria-label="Trocar de caso"></select>
+      </label>
+      <button type="button" id="notify-btn" class="btn ghost" aria-pressed="false">Ativar notificações</button>
+      <button type="button" id="auto-toggle" class="btn ghost" aria-pressed="false" title="Aprova sozinho as ações comuns deste caso; clique de novo para subir ao AUTO TOTAL (30 min). Produção, destrutivo, scripts e fora da pasta continuam pedindo.">Modo auto: desligado</button>
+      <button type="button" id="delcase" class="btn ghost" title="Excluir o caso selecionado">Excluir caso</button>
+      <button type="button" id="newcase" class="btn ghost">Novo caso</button>
+      <a href="/log" target="_blank" rel="noopener" class="btn ghost">Log completo</a>
+    </div>
+  </header>
+  <div id="limit-banner" class="banner err" hidden>
+    <span id="limit-text"></span>
+    <button type="button" id="limit-retry" class="btn ghost">Tentar de novo</button>
+  </div>
+  <div id="banners"></div>
+
+  <div class="layout">
+    <div id="auto-badge" class="auto-badge" hidden>⚡ MODO AUTO neste caso</div>
+    <main id="floor" aria-label="Mapa do escritório"></main>
+
+    <aside id="chat1" class="chat" aria-label="Conversa com o gerente">
+      <div class="chat-resize" title="Arraste para mudar a largura (duplo clique volta ao padrão)"></div>
+      <div class="chat-head" title="Arraste para encaixar o chat à esquerda ou à direita do mapa">
+        <h2>Gerente</h2>
+        <span id="mgr-status" class="pill">parado</span>
+        <span id="auto-pill" class="pill auto-pill" hidden>⚡ AUTO</span>
+        <span class="head-btns">
+          <button type="button" class="icon-btn side-btn" title="Mudar o chat de lado">⇄</button>
+          <button type="button" id="chat2-open" class="icon-btn" title="Abrir outro caso num 2º chat">⧉</button>
+          <button type="button" id="chat1-pop" class="icon-btn" title="Abrir em janela: este caso num chat em outra janela">↗</button>
+        </span>
+      </div>
+      <div id="chat-log" class="chat-log" aria-live="polite"></div>
+      <div id="activity" class="activity" hidden></div>
+      <form id="chat-form" class="composer">
+        <textarea id="chat-text" rows="2" placeholder="Fale com o gerente (Enter envia, Shift+Enter quebra linha)"></textarea>
+        <button type="submit" class="btn">Enviar</button>
+        <button type="button" class="btn deny stop" hidden title="Parar o gerente e os especialistas (Esc no campo do chat)">Parar</button>
+      </form>
+    </aside>
+
+    <aside id="chat2" class="chat" hidden aria-label="Conversa com o gerente em outro caso">
+      <div class="chat-resize" title="Arraste para mudar a largura (duplo clique volta ao padrão)"></div>
+      <div class="chat-head" title="Arraste para encaixar o chat à esquerda ou à direita do mapa">
+        <select id="chat2-case" class="chat2-case" aria-label="Caso deste chat"></select>
+        <span id="mgr2-status" class="pill">parado</span>
+        <span class="head-btns">
+          <button type="button" class="icon-btn side-btn" title="Mudar o chat de lado">⇄</button>
+          <button type="button" id="chat2-pop" class="icon-btn" title="Abrir em janela: este caso sai do 2º chat e vai para outra janela">↗</button>
+          <button type="button" id="chat2-close" class="icon-btn" title="Fechar o 2º chat (o caso continua rodando)">✕</button>
+        </span>
+      </div>
+      <div id="chat2-log" class="chat-log" aria-live="polite"></div>
+      <form id="chat2-form" class="composer">
+        <textarea id="chat2-text" rows="2" placeholder="Fale com o gerente deste caso (Enter envia, Shift+Enter quebra linha)"></textarea>
+        <button type="submit" class="btn">Enviar</button>
+        <button type="button" id="chat2-stop" class="btn deny" hidden title="Parar o gerente e os especialistas deste caso (Esc no campo do chat)">Parar</button>
+      </form>
+    </aside>
+  </div>
+
+  <div id="drawer" class="drawer" hidden role="dialog" aria-modal="false" aria-labelledby="drawer-title">
+    <div class="drawer-head">
+      <div>
+        <h2 id="drawer-title"></h2>
+        <p id="drawer-sub" class="muted"></p>
+      </div>
+      <button type="button" id="drawer-close" class="btn ghost" aria-label="Fechar">✕</button>
+    </div>
+    <dl id="drawer-info" class="info"></dl>
+    <section id="aws-panel" class="aws-panel" hidden aria-labelledby="aws-title">
+      <div class="aws-head">
+        <strong id="aws-title">Credenciais AWS</strong>
+        <span id="aws-status" class="pill">sem sessão</span>
+      </div>
+      <dl id="aws-info" class="aws-info"></dl>
+      <p id="aws-error" class="msg error" hidden></p>
+      <form id="aws-form" class="aws-form" autocomplete="off">
+        <textarea id="aws-text" class="masked" rows="2" spellcheck="false" autocomplete="off"
+          placeholder="Cole o bloco export … do access portal (aba Linux/macOS). Só credencial temporária (ASIA)."></textarea>
+        <div class="aws-row">
+          <label>Expira em <input id="aws-hours" type="number" min="0.25" max="12" step="0.25" placeholder="?"> h</label>
+          <button type="submit" class="btn">Usar credenciais</button>
+          <button type="button" id="aws-end" class="btn deny" disabled>Encerrar</button>
+        </div>
+      </form>
+    </section>
+    <div id="drawer-log" class="drawer-log" aria-live="polite"></div>
+    <div id="drawer-activity" class="activity" hidden></div>
+    <form id="drawer-form" class="composer">
+      <textarea id="drawer-text" rows="2"></textarea>
+      <button type="submit" class="btn">Enviar</button>
+      <button type="button" class="btn deny stop" hidden title="Parar o gerente e os especialistas">Parar</button>
+    </form>
+  </div>
+
+  <div id="board" class="board-overlay" hidden>
+    <div class="board-panel" role="dialog" aria-modal="true" aria-labelledby="board-title">
+      <div class="board-head">
+        <h2 id="board-title">Mural de tarefas</h2>
+        <div id="board-today" class="board-today" hidden></div>
+        <button type="button" id="board-approval" class="board-approval" hidden title="Fechar o mural e ver no chat"></button>
+        <div class="seg" role="group" aria-label="Visão do mural">
+          <button type="button" class="btn ghost" data-view="board" aria-pressed="true">Quadro</button>
+          <button type="button" class="btn ghost" data-view="today" aria-pressed="false">Hoje</button>
+          <button type="button" class="btn ghost" data-view="week" aria-pressed="false">Semana</button>
+        </div>
+        <label class="check" title="Mostra as tarefas concluídas no quadro e nas visões Hoje e Semana"><input type="checkbox" id="board-showdone"> Mostrar concluídas</label>
+        <button type="button" id="board-add" class="btn">+ Nova tarefa</button>
+        <button type="button" id="board-close" class="btn ghost" aria-label="Fechar">✕</button>
+      </div>
+      <p id="board-msg" class="board-msg" role="status" hidden></p>
+      <div id="board-list" class="kanban"></div>
+      <form id="board-form" class="board-actions" hidden aria-label="Tarefa escolhida">
+        <strong id="board-selected" class="board-selected"></strong>
+        <textarea id="board-note" rows="1" placeholder="Observação para o gerente (opcional)"></textarea>
+        <div class="row" role="radiogroup" aria-label="Onde abrir a tarefa">
+          <label class="check"><input type="radio" name="board-where" id="board-newcase" value="new" checked> Caso novo</label>
+          <label class="check"><input type="radio" name="board-where" value="current"> Continuar neste caso</label>
+        </div>
+        <div class="row">
+          <button type="button" id="board-edit" class="btn ghost">Editar</button>
+          <button type="button" id="board-done" class="btn ghost">Concluir</button>
+          <button type="button" id="board-resume" class="btn" hidden>Continuar de onde parei</button>
+          <button type="submit" id="board-start" class="btn">Iniciar com o gerente</button>
+        </div>
+      </form>
+      <form id="board-new" class="board-new" hidden aria-label="Nova tarefa">
+        <h3>Nova tarefa</h3>
+        <input id="new-title" maxlength="200" required placeholder="Título da tarefa">
+        <div class="row">
+          <label>Prioridade <select id="new-prio"><option>P1</option><option selected>P2</option><option>P3</option></select></label>
+          <label>Prazo <input type="date" id="new-due"></label>
+          <label>Seção <select id="new-section"><option value="todo">A fazer</option><option value="doing">Em andamento</option></select></label>
+        </div>
+        <input id="new-ref" maxlength="80" placeholder="Ref (opcional, ex.: JIRA-123)">
+        <textarea id="new-notes" rows="3" maxlength="1000" placeholder="Notas (opcional). Sem senhas, chaves, IPs internos ou nomes de clientes."></textarea>
+        <p id="new-msg" class="board-msg" role="status" hidden></p>
+        <div class="row">
+          <button type="button" id="new-cancel" class="btn ghost">Cancelar</button>
+          <button type="submit" class="btn">Criar tarefa</button>
+        </div>
+      </form>
+      <form id="board-editform" class="board-new" hidden aria-label="Editar tarefa">
+        <h3>Editar tarefa</h3>
+        <input id="edit-title" maxlength="200" required placeholder="Título da tarefa">
+        <div class="row">
+          <label>Prioridade <select id="edit-prio"><option>P1</option><option>P2</option><option>P3</option></select></label>
+          <label>Prazo <input type="date" id="edit-due"></label>
+          <button type="button" id="edit-clear-due" class="btn ghost" title="Remove o prazo da tarefa">Sem prazo</button>
+        </div>
+        <textarea id="edit-notes" rows="5" maxlength="4000" placeholder="Observações, uma por linha (inclui ref:, se houver). Sem senhas, chaves, IPs internos ou nomes de clientes."></textarea>
+        <p id="edit-msg" class="board-msg" role="status" hidden></p>
+        <div class="row">
+          <button type="button" id="edit-cancel" class="btn ghost">Cancelar</button>
+          <button type="submit" class="btn">Salvar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="approval-toasts" class="toasts" role="region" aria-label="Aprovações de outros casos" aria-live="polite" hidden></div>
+
+  <script src="chatview.js"></script>
+  <script src="world.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

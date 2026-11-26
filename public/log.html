@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Escritório · Log</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="log.css">
+</head>
+<body>
+  <header>
+    <h1>Escritório <span class="sub">log ao vivo</span></h1>
+    <span id="conn" class="conn off">desconectado</span>
+  </header>
+  <div id="banners"></div>
+  <nav id="agents" aria-label="Filtrar por agente"></nav>
+  <main id="log" aria-live="polite"></main>
+  <form id="composer">
+    <select id="target" aria-label="Destino"></select>
+    <textarea id="text" rows="2" placeholder="Mensagem (Enter envia, Shift+Enter quebra linha)"></textarea>
+    <div class="actions">
+      <button type="submit">Enviar</button>
+      <button type="button" id="newcase" class="ghost">Novo caso</button>
+    </div>
+  </form>
+  <script src="log.js"></script>
+</body>
+</html>

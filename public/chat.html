@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat · Escritório</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="chat.css">
+</head>
+<body class="popout">
+  <main class="chat" aria-label="Conversa com o gerente">
+    <div class="chat-head">
+      <h2 id="pop-case">Carregando…</h2>
+      <span id="pop-status" class="pill">parado</span>
+      <span id="pop-auto" class="pill auto-pill" hidden>⚡ AUTO</span>
+      <span id="conn" class="conn off">desconectado</span>
+    </div>
+    <div id="pop-log" class="chat-log" aria-live="polite"></div>
+    <form id="pop-form" class="composer">
+      <textarea id="pop-text" rows="2" placeholder="Fale com o gerente deste caso (Enter envia, Shift+Enter quebra linha)"></textarea>
+      <button type="submit" class="btn">Enviar</button>
+      <button type="button" id="pop-stop" class="btn deny" hidden title="Parar o gerente e os especialistas deste caso (Esc no campo do chat)">Parar</button>
+    </form>
+  </main>
+
+  <script src="chatview.js"></script>
+  <script src="chat.js"></script>
+</body>
+</html>

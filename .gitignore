@@ -1,0 +1,8 @@
+node_modules/
+data/
+backup/
+# Configuração de cada pessoa (veja os arquivos .example)
+agents.json
+manager/CLAUDE.md
+src/policy.local.ts
+CLAUDE.local.md

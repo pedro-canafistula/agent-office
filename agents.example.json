@@ -1,0 +1,46 @@
+{
+  "root": "..",
+  "maxConcurrent": 1,
+  "maxManagers": 2,
+  "managerModel": "sonnet",
+  "defaultModel": "sonnet",
+  "alwaysAsk": [],
+  "agents": [
+    {
+      "id": "ESTUDOS",
+      "name": "Estudos",
+      "room": "Biblioteca",
+      "folder": "estudos",
+      "purpose": "Anotações de cursos, resumos e planos de estudo.",
+      "whenToUse": "Explicar um assunto, montar um plano de estudo, revisar ou organizar anotações.",
+      "canChange": "Só arquivos da própria pasta, e só se o modo permitir.",
+      "mode": "readonly",
+      "alwaysAsk": []
+    },
+    {
+      "id": "FINANCAS",
+      "name": "Finanças pessoais",
+      "room": "Escritório",
+      "folder": "financas",
+      "purpose": "Planilhas e notas de orçamento, gastos e metas.",
+      "whenToUse": "Dúvidas sobre gastos, orçamento do mês, metas de economia.",
+      "canChange": "Nada; só lê.",
+      "mode": "readonly",
+      "alwaysAsk": [],
+      "deny": [
+        { "pattern": "\\b(curl|Invoke-WebRequest|wget)\\b", "reason": "este agente não acessa a internet pelo shell" }
+      ]
+    },
+    {
+      "id": "CARETAKER",
+      "name": "Caretaker (zelador do escritório)",
+      "room": "Zeladoria",
+      "folder": "agent-office",
+      "purpose": "Conhece o código deste escritório (servidor, mapa, aprovações, casos, agents.json, gerente) e cuida dele: explica como funciona, corrige problemas e implementa ideias novas.",
+      "whenToUse": "Qualquer pergunta, ajuste, bug ou ideia nova sobre o próprio escritório: visual do mapa, novos agentes, regras de aprovação, casos, desempenho.",
+      "canChange": "Arquivos da pasta do escritório, sempre com aprovação a cada escrita. Não reinicia o servidor: avisa quando precisa reiniciar.",
+      "mode": "ask",
+      "alwaysAsk": []
+    }
+  ]
+}
