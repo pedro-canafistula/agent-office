@@ -15,10 +15,10 @@ type Payload =
   | { type: 'limit'; status: string; resetsAt?: number; limitType?: string }
   | { type: 'user'; text: string; images?: number }
   | { type: 'notice'; text: string }
-  | { type: 'approval'; id: string; tool: string; summary: string; reason: string; sessionOption?: boolean }
-  | { type: 'approval_resolved'; id: string; allow: boolean; message?: string; always?: boolean }
+  | { type: 'approval'; id: string; tool: string; summary: string; reason: string; sessionOption?: boolean; grantDir?: string; direct?: boolean }
+  | { type: 'approval_resolved'; id: string; allow: boolean; message?: string; always?: boolean; granted?: string }
   // Approved by the case's auto mode without a card (kept in the case log).
-  | { type: 'auto_approved'; tool: string; summary: string; reason: string; level?: 'full' };
+  | { type: 'auto_approved'; tool: string; summary: string; reason: string; level?: 'full'; direct?: boolean };
 
 // caseId: the case the event belongs to. Events without one are office-wide (e.g. the AWS session) and go to the open case.
 export type OfficeEvent = Payload & { agent: string; ts: string; caseId?: string };

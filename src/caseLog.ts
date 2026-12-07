@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { describeTool, preview, scrub, type OfficeEvent } from './events.js';
 import { redact } from './redact.js';
-import { MANAGER_ID, OFFICE_DIR, type Registry } from './registry.js';
+import { canonicalAgentId, MANAGER_ID, OFFICE_DIR, type Registry } from './registry.js';
 import type { CaseInfo } from './sessions.js';
 
 // Each case keeps its office events in data/cases/<id>.jsonl so the chat comes back after a restart.
@@ -47,6 +47,14 @@ export function readSummary(caseId: string): string | undefined {
   }
 }
 
+// Old logs name a renamed agent by its old id: show it under the new one (the file itself is not rewritten).
+function renameLegacyAgents(ev: OfficeEvent): OfficeEvent {
+  const to = 'to' in ev ? canonicalAgentId(ev.to) : undefined;
+  const agent = canonicalAgentId(ev.agent);
+  if (agent === ev.agent && (to === undefined || to === (ev as { to: string }).to)) return ev;
+  return { ...ev, agent, ...(to === undefined ? {} : { to }) } as OfficeEvent;
+}
+
 // The last `max` events of a case. Cases from before this log existed are rebuilt once from the SDK transcripts.
 export function loadHistory(c: CaseInfo, reg: Registry, max: number): OfficeEvent[] {
   let events: OfficeEvent[] = [];
@@ -67,7 +75,7 @@ export function loadHistory(c: CaseInfo, reg: Registry, max: number): OfficeEven
       writeFileSync(file, events.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8');
     }
   }
-  events = events.slice(-max);
+  events = events.slice(-max).map(renameLegacyAgents);
   // A server that died mid-turn leaves agents "busy" forever; settle them.
   const last = new Map<string, OfficeEvent>();
   for (const ev of events) if (ev.type === 'status') last.set(ev.agent, ev);
@@ -174,7 +182,7 @@ function importTranscripts(c: CaseInfo, reg: Registry): OfficeEvent[] {
           push(agent, ts, { type: 'text', text: b.text });
         } else if (b.type === 'tool_use' && b.id) {
           if (isManager && b.name?.endsWith('ask_agent')) {
-            const to = String(b.input?.agent ?? '').toUpperCase();
+            const to = canonicalAgentId(String(b.input?.agent ?? '').toUpperCase());
             calls.set(b.id, to);
             const model = b.input?.model ? String(b.input.model) : undefined;
             push(agent, ts, { type: 'handoff', to, task: String(b.input?.task ?? ''), context: String(b.input?.context ?? ''), model });

@@ -70,7 +70,12 @@ CreateObject("WScript.Shell").Run """C:\caminho\para\agent-office\iniciar-office
 A saída vai para `data\server.log`. Se o Node for portátil (fora do PATH), defina a variável `NODE_DIR` com a pasta dele.
 Para parar o servidor, encerre o processo `node.exe` que escuta na porta 4317 (`Get-NetTCPConnection -LocalPort 4317`).
 
-- **Escritório** (`/`): o mapa, com o chat do gerente e os cartões de aprovação ao lado.
+- **Escritório** (`/`): o mapa, com o chat do gerente e os cartões de aprovação ao lado. Topo, mapa e chats ocupam
+  exatamente a janela; o mural de tarefas fica abaixo, e só aparece se você rolar a página.
+  A barra de cima é uma linha só: à esquerda o nome e a conexão; no meio o **Caso** (lista e **+ Novo caso**); à
+  direita a pílula de tarefas, o botão **Auto** e o menu **⋯**, com a capacidade (casos e especialistas por vez),
+  **Ativar notificações**, **Mural embaixo do mapa** (liga/desliga), **Log completo** e, separado e em vermelho,
+  **Excluir caso…**. O menu fecha com clique fora ou Esc.
   Arraste o cabeçalho do chat para a metade esquerda ou direita da janela para encaixá-lo daquele lado do mapa
   (ou use o botão ⇄). Arraste a borda interna do chat para mudar a largura (duplo clique volta ao padrão).
   O botão ⧉ abre um **2º chat** com outro caso ao lado (de preferência um que esteja rodando): dá para conversar,
@@ -83,8 +88,26 @@ Para parar o servidor, encerre o processo `node.exe` que escuta na porta 4317 (`
   o caso sai do 2º chat e não aparece na lista dele; ao fechar a janela, ele volta para a lista. Os cartões de
   aprovação desse caso continuam aparecendo também como pop-up no canto inferior esquerdo do escritório, para não passarem despercebidos. Se o navegador
   bloquear a janela, libere os pop-ups para o endereço do escritório.
-  Você é o boneco laranja ("Você"): ande com as setas ou WASD, ou clique no chão para ir até lá. Chegue perto de
+  Você é o boneco laranja ("Você"): ande com as setas ou WASD, ou clique no chão para ir até lá. Uma seta ou tecla
+  WASD no meio do trajeto de um clique cancela o trajeto e segue a tecla. Chegue perto de
   um agente e aperte **X** (ou clique nele ou no nome dele) para ver o que ele faz e falar direto com ele.
+  A gaveta tem dois modos, sempre indicados numa faixa no topo dela:
+  - **Dentro do caso** (padrão): conversa na mesma sessão que o gerente usa com esse especialista no caso aberto; ele
+    conhece a investigação e o gerente enxerga a conversa. Os cartões de aprovação dessas conversas ficam na gaveta; no
+    chat do gerente aparece só uma linha "ESPECIALISTA (conversa direta) pede aprovação… [Abrir conversa]".
+  - **Conversa direta**: um caso próprio, titulado `🔧 ESPECIALISTA: <primeira mensagem>`, sem o gerente. A primeira
+    mensagem abre o caso; **Levar o resumo do caso atual** manda junto o resumo e as últimas mensagens do caso aberto.
+    **Nova conversa** começa outra, **Auto** liga o modo auto só dela e **Excluir conversa** apaga o histórico. Esses
+    casos aparecem na lista de casos com 🔧; escolher um abre a gaveta do especialista (o chat do gerente não muda).
+    O `read_case` do gerente não os acha pelo título, só pelo id.
+  **Ocultar detalhes** esconde Função, Quando usar, Pode alterar e Permissão (a escolha fica neste navegador).
+  O mapa tem duas linhas de salas iguais com um corredor no meio: em cima a Recepção e as salas dos agentes, embaixo
+  a Zeladoria e as salas vazias **Sala 1** e **Sala 2** (em `EXTRA_ROOMS` no `world.js`).
+  À esquerda, na altura toda do mapa, fica a **Minha sala**, só sua: parede de vidro e porta para o corredor, janelas
+  do chão ao teto, mesa grande, sofá, poltronas, bar e mesa de reunião. Nenhum agente senta ou passa por lá (o caminho
+  dos agentes desvia dela; um agente com `"room": "Minha sala"` no `agents.json` fica fora do mapa, com aviso no
+  console). Chegue perto da sua cadeira e aperte **X** (ou clique na cadeira ou na mesa) para sentar; o
+  monitor acende. Para levantar, aperte **X**, uma seta ou WASD, ou clique no chão.
   Quando o gerente delega, ele anda até a mesa do especialista levando um envelope e volta quando recebe a resposta.
   O ícone acima de cada agente mostra o estado: `z` parado, `…` pensando, engrenagem usando ferramenta,
   `!` amarelo piscando pedindo aprovação, ✓ concluído, ✕ erro, ampulheta na fila.
@@ -98,11 +121,17 @@ Para parar o servidor, encerre o processo `node.exe` que escuta na porta 4317 (`
   Aceita linhas coladas ao texto anterior (sem linha em branco) e alinhamento `:--`/`:-:`/`--:`; `|` dentro de `crases`
   ou escrito `|` fica na célula. Linhas com `|` sem linha separadora, de mesma largura, também viram tabela (a primeira
   é o cabeçalho); o resto continua como texto pré-formatado. As células entram só como texto, nunca como HTML.
-- **Mural de tarefas (opcional)**: se o `agents.json` tiver `tasksFile`, aparece um quadro de cortiça na Recepção.
-  Chegue perto e aperte **X** (ou clique em "Mural") para abrir o kanban, uma tela sobre o escritório com as colunas
+- **Mural de tarefas (opcional)**: se o `agents.json` tiver `tasksFile`, aparece um quadro de cortiça na Recepção
+  e um **mural compacto abaixo do escritório** (role a página para ver), com as mesmas colunas e a mesma visão
+  (Quadro, Hoje, Semana e "Mostrar concluídas") do mural completo, só para ver. Clicar num cartão abre o mural
+  completo com a tarefa já escolhida; **⤢ Abrir completo** abre sem escolher. **✕ Ocultar** (ou o item **Mural
+  embaixo do mapa** no menu ⋯) esconde o mural compacto; o mesmo item do menu traz de volta. A escolha fica guardada
+  no navegador (`localStorage`, chave `office.board.dock`). Setas e WASD só andam com o mapa visível na tela; com o
+  mural na tela, as setas rolam a página.
+  Chegue perto do quadro e aperte **X** (ou clique em "Mural") para abrir o kanban, uma tela sobre o escritório com as colunas
   **A fazer** e **Em andamento**; as **Concluídas** (as últimas 100, só leitura) ficam escondidas até você marcar
   **Mostrar concluídas** no topo (a escolha fica guardada no navegador). Cada coluna rola sozinha; os cartões mostram
-  prioridade, prazo, ref e notas, com as atrasadas em vermelho e as de segurança marcadas. Fecha com ✕, Esc ou clique fora.
+  prioridade, prazo, ref e notas, com as atrasadas em destaque (fundo avermelhado, borda vermelha, selo "⚠ atrasada há N dias" e coluna "Atrasadas" em vermelho) e as de segurança marcadas. Fecha com ✕, Esc ou clique fora.
   No topo, o resumo **Hoje** (como o `/hoje`, calculado sem IA): quantas abertas, em andamento, atrasadas, vencendo em
   até 7 dias, P1 e de segurança, e por onde começar (atrasadas primeiro, depois prazo mais próximo, depois prioridade).
   Se houver aprovação pendente, o topo mostra um aviso; clicar nele fecha o mural para você responder no chat.
@@ -135,6 +164,9 @@ Para parar o servidor, encerre o processo `node.exe` que escuta na porta 4317 (`
   "A fazer" (ou "Em andamento"); sem prioridade vale P2. Se já houver tarefa parecida, a página pergunta antes.
   Texto com cara de segredo (chave, token, senha) ou IP interno é recusado: escreva uma versão genérica.
   Os botões do mural gravam direto no arquivo, sem chamar agente nem gastar tokens; a confirmação é o próprio clique.
+  **Excluir** (na barra da tarefa escolhida, com confirmação) apaga a linha do caderno de vez; só o mural exclui, o
+  gerente não tem essa ferramenta. O mural compacto abaixo do mapa também cria tarefas: **+ Nova tarefa** abre uma linha
+  (título, prioridade, prazo, seção) e grava direto, com as mesmas regras do mural completo.
   O gerente também mexe no caderno (veja "Caderno de tarefas pelo gerente"). Formato do arquivo:
 
   ```markdown
@@ -206,11 +238,16 @@ Quando precisa de aprovação, aparece um cartão no chat com o caso, o agente, 
 só no chat do caso a que ele pertence. Aprovações de um caso que não está aberto em nenhum chat da página aparecem
 como pop-up no canto inferior esquerdo, com o nome do caso, o agente e os botões Aprovar/Negar (e "Abrir caso").
 **Aprovar** deixa rodar. **Negar** bloqueia; o texto opcional do campo vai para o agente como explicação.
+Nos cartões de escrita de arquivo há também **Aprovar e liberar esta pasta**: aprova e passa a permitir, para aquele
+agente, qualquer escrita dentro da pasta do arquivo (e subpastas), sem perguntar de novo, mesmo depois de reiniciar. A lista
+fica em `data/writeGrants.json` (`{ "AGENTE": ["pasta", ...] }`); para tirar uma pasta, apague a linha e reinicie o
+servidor. Segredos, agentes `readonly`, `writeOnly`, a regra de "só escreve na própria pasta" dos agentes `ask-local` e os
+arquivos de segurança do escritório continuam valendo; raiz de disco não pode ser liberada.
 Sem resposta em 50 minutos, o pedido é negado. A aba do navegador mostra quantas aprovações estão pendentes.
 
 ### Notificações do Windows
 
-O botão **Ativar notificações** (barra de cima) liga avisos do sistema (toast do Windows 11, no Edge/Chrome):
+O item **Ativar notificações** (menu ⋯ da barra de cima) liga avisos do sistema (toast do Windows 11, no Edge/Chrome):
 
 - **Aprovação pendente**: título com o caso e uma linha com agente · ferramenta · comando/alvo (já com segredos
   mascarados por `src/redact.ts`, truncado). A notificação traz os botões **Aprovar** e **Negar**, valem para todas as
@@ -232,8 +269,8 @@ Dicas:
 
 ### Modo auto (por caso)
 
-O botão **Modo auto** na barra de cima liga e desliga o modo auto do caso aberto (pede confirmação para ligar).
-Começa sempre desligado. Ligado, aparece em destaque: botão laranja, selo "⚡ MODO AUTO" no mapa, "⚡ AUTO" no chat
+O botão **Auto** na barra de cima liga e desliga o modo auto do caso aberto (pede confirmação para ligar).
+Começa sempre desligado. Ligado, aparece em destaque: botão laranja, "⚡ AUTO" no chat
 e ⚡ na lista de casos. Vale só para aquele caso.
 
 - As aprovações comuns do caso passam sozinhas, sem cartão: escritas de arquivo dentro da pasta do agente (agentes
@@ -303,8 +340,8 @@ Configuração no `agents.json`: `"kiro": { "profile": "office-readonly", "distr
 ## Casos
 
 Um caso agrupa uma sessão por agente, então dá para parar um assunto e retomar depois com o contexto.
-O caso recebe o nome da primeira mensagem. Use **Caso novo** para começar do zero, ou escolha um caso antigo na lista
-para continuar. A lista mostra primeiro o caso em que você mandou mensagem por último. **Excluir caso** apaga o caso selecionado da lista e o chat salvo dele (clique duas vezes para confirmar;
+O caso recebe o nome da primeira mensagem. Use **+ Novo caso** para começar do zero, ou escolha um caso antigo na lista
+para continuar. A lista mostra primeiro o caso em que você mandou mensagem por último. **Excluir caso…** (menu ⋯) apaga o caso selecionado da lista e o chat salvo dele (clique duas vezes para confirmar;
 as conversas guardadas pelo Claude Code em `~/.claude/projects` não são apagadas). Só dá para excluir um caso
 quando nenhum agente estiver trabalhando nele.
 
@@ -341,7 +378,7 @@ o outro caso continua como estava, e a leitura aparece como aviso no chat.
 
 ## Caretaker (o zelador)
 
-O agente **CARETAKER** fica na Zeladoria, a salinha no fim do mapa. É um Claude rodando na pasta do próprio
+O agente **CARETAKER** fica na Zeladoria, a primeira sala da linha de baixo do mapa. É um Claude rodando na pasta do próprio
 escritório com as instruções do `CLAUDE.md` daqui. Peça a ele (direto ou pelo gerente) para explicar como algo
 funciona, corrigir um problema, criar um agente novo ou mudar o visual. Toda escrita de arquivo dele pede aprovação,
 e ele não reinicia o servidor: avisa quando a mudança precisa de reinício.
@@ -376,7 +413,7 @@ No exemplo, o `folder` dele é `agent-office`; se você clonou com outro nome de
 | `tasksFile` | opcional: caderno de tarefas do mural e das ferramentas de tarefas do gerente (relativo a `root`). Sem ele, não há mural nem essas ferramentas |
 | `alwaysAsk` (no topo) | expressões regulares que sempre pedem aprovação, para todos os agentes |
 | `id` | sigla em maiúsculas usada pelo gerente e no `@ID` (até 12 caracteres) |
-| `name`, `room` | nome e sala no mapa. Agentes com a mesma `room` ficam juntos; as salas aparecem na ordem do arquivo |
+| `name`, `room` | nome e sala no mapa. Agentes com a mesma `room` ficam juntos; as salas aparecem na ordem do arquivo (3 por linha, Zeladoria e salas vazias por último). `"Minha sala"` é reservada para você |
 | `folder` | pasta do agente dentro de `root` (precisa existir) |
 | `purpose`, `whenToUse`, `canChange` | o que o gerente sabe sobre o agente para decidir a quem delegar |
 | `protocol` | opcional: formato obrigatório das tarefas para esse agente (o gerente é avisado) |

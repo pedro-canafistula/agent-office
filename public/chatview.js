@@ -141,6 +141,14 @@ function approvalCard(ev, replay = !live) {
   yes.onclick = () => send({ type: 'approval', id: ev.id, allow: true });
   no.onclick = () => send({ type: 'approval', id: ev.id, allow: false, message: note.value });
   btns.append(yes);
+  // Write approval: also allow every write in the file's folder for this agent (saved; asks again for anything else).
+  if (ev.grantDir) {
+    const dir = el('button', 'btn session', 'Aprovar e liberar esta pasta');
+    dir.type = 'button';
+    dir.title = `Libera toda escrita de ${ev.agent} dentro de ${ev.grantDir}, agora e nas próximas vezes. Segredos e arquivos de segurança do escritório continuam bloqueados.`;
+    dir.onclick = () => send({ type: 'approval', id: ev.id, allow: true, grant: true });
+    btns.append(dir);
+  }
   // query_kiro: one approval for every query of this case until the AWS session expires or is ended.
   if (ev.sessionOption) {
     const all = el('button', 'btn session', 'Permitir todas neste caso (até a sessão AWS acabar)');
@@ -157,12 +165,25 @@ function approvalCard(ev, replay = !live) {
   return card;
 }
 
+function directStrip(ev, replay = !live) {
+  const box = el('div', 'msg direct-strip');
+  const open = el('button', 'btn ghost', 'Abrir conversa');
+  open.type = 'button';
+  open.onclick = () => openAgentDrawer(ev.agent);
+  box.append(el('span', '', ev.agent + ' (conversa direta) pede aprovação para ' + ev.tool), open, el('div', 'verdict'));
+  const entry = approvals.get(ev.id);
+  entry.cards.add(box);
+  if (entry.result) markCard(box, entry.result);
+  else if (replay && !pendingIds.has(ev.id)) markCard(box, { allow: false, message: 'expirou (servidor reiniciado)' });
+  return box;
+}
+
 function markCard(card, result) {
   card.classList.add('done');
   const v = card.querySelector('.verdict');
   v.className = `verdict ${result.allow ? 'ok' : 'no'}`;
   v.textContent = result.allow
-    ? result.always ? 'Aprovado por você para todas as consultas deste caso nesta sessão AWS' : 'Aprovado por você'
+    ? result.always ? 'Aprovado por você para todas as consultas deste caso nesta sessão AWS' : result.granted ? `Aprovado por você; escrita liberada em ${result.granted}` : 'Aprovado por você'
     : `Negado${result.message ? `: ${result.message}` : ''}`;
 }
 
@@ -170,7 +191,7 @@ function resolveCards(ev) {
   const a = approvals.get(ev.id);
   pendingIds.delete(ev.id);
   if (!a) return;
-  a.result = { allow: ev.allow, message: ev.message, always: ev.always };
+  a.result = { allow: ev.allow, message: ev.message, always: ev.always, granted: ev.granted };
   for (const card of a.cards) markCard(card, a.result);
 }
 
@@ -184,8 +205,10 @@ function renderChat(ev, p, replay = !live) {
   const chatAppend = (node) => paneAppend(p, node);
   if (ev.type === 'limit') return chatAppend(el('div', 'msg error', limitText(ev)));
   if (ev.type === 'notice') return chatAppend(el('div', 'msg notice', ev.agent === MANAGER ? ev.text : `${ev.agent}: ${ev.text}`));
-  if (ev.type === 'approval') return chatAppend(approvalCard(ev, replay));
-  if (ev.type === 'auto_approved') return chatAppend(autoLine(ev));
+  // A specialist the user talks to directly (not through a handoff): its cards live in its drawer; here, one compact line.
+  const inDrawer = ev.direct && ev.agent !== MANAGER && typeof openAgentDrawer === 'function';
+  if (ev.type === 'approval') return chatAppend(inDrawer ? directStrip(ev, replay) : approvalCard(ev, replay));
+  if (ev.type === 'auto_approved') return inDrawer ? undefined : chatAppend(autoLine(ev));
   if (ev.agent !== MANAGER) return;
   switch (ev.type) {
     case 'user': chatAppend(el('div', 'msg user', userText(ev))); break;
@@ -262,7 +285,8 @@ async function readImage(file) {
 }
 
 // target(): agent id to talk to; caseOf(): case of the message (none = do not send); notify(text): a warning line.
-function wireComposer(formId, textId, target, caseOf, notify) {
+// extra: optional, fields added to the "chat" message (the drawer uses it to open a direct conversation).
+function wireComposer(formId, textId, target, caseOf, notify, extra) {
   const form = $(formId); const text = $(textId);
   const images = [];
   const strip = el('div', 'attach-strip'); strip.hidden = true;
@@ -343,7 +367,7 @@ function wireComposer(formId, textId, target, caseOf, notify) {
     const value = text.value.trim();
     const caseId = caseOf();
     if (!(value || images.length) || !caseId) return;
-    const sent = send({ type: 'chat', agent: target(), text: value, caseId, images: images.map(({ mediaType, data }) => ({ mediaType, data })) });
+    const sent = send({ type: 'chat', agent: target(), text: value, caseId, ...(extra ? extra() : {}), images: images.map(({ mediaType, data }) => ({ mediaType, data })) });
     if (sent) { text.value = ''; images.length = 0; redraw(); }
   };
   text.onkeydown = (e) => {

@@ -4,12 +4,15 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CanUseTool, HookCallbackMatcher, HookEvent, PermissionResult } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentConfig } from './registry.js';
 import { bus, describeTool } from './events.js';
+import { grantedDirs, tooBroad } from './writeGrants.js';
 
 export type Verdict = 'allow' | 'ask' | 'deny';
 // strict: an "ask" that keeps asking even when the case is in auto mode (production, destructive, outside the folder...).
 // fullOk: a strict "ask" that the case's "Auto total" level may approve (only for agents with allowFullAuto; never set
 // for destructive, protected, production, outside-folder or script-running actions).
-export type Decision = { verdict: Verdict; reason: string; strict?: boolean; fullOk?: boolean };
+// grantDir: for a file write that asks, the folder the card may offer to allow for good (see writeGrants.ts).
+// granted: allowed because the file is inside a folder the user allowed for this agent.
+export type Decision = { verdict: Verdict; reason: string; strict?: boolean; fullOk?: boolean; grantDir?: string; granted?: boolean };
 
 // Optional rules for your own environment in src/policy.local.ts (not in git; see policy.local.example.ts).
 // It sees each shell command after the deny and secret checks and decides it, usually by calling base(cmd).
@@ -21,7 +24,7 @@ const localPolicy: ShellPolicy | undefined = existsSync(LOCAL_POLICY) ? (await i
 // caseId: the case the turn belongs to (shown on the card; "Parar" denies only that case's approvals).
 // autoOk: the case's auto mode may approve it without asking (never set for strict decisions).
 // fullOk: only the case's "Auto total" level may approve it without asking.
-export type ApprovalRequest = { agent: string; tool: string; summary: string; reason: string; sessionOption?: boolean; caseId?: string; autoOk?: boolean; fullOk?: boolean };
+export type ApprovalRequest = { agent: string; tool: string; summary: string; reason: string; sessionOption?: boolean; caseId?: string; autoOk?: boolean; fullOk?: boolean; grantDir?: string; direct?: boolean };
 export type ApprovalAnswer = { allow: boolean; message?: string; always?: boolean };
 export type Approver = (req: ApprovalRequest) => Promise<ApprovalAnswer>;
 
@@ -148,6 +151,25 @@ function sameFile(cwd: string, allowed: string, target: string): boolean {
   }
 }
 
+// allow, if the file is inside a folder the user allowed this agent to write in (never an office security file).
+function grantedWrite(agent: AgentConfig, file: unknown): Decision | undefined {
+  if (typeof file !== 'string' || PROTECTED_FILES.test(file)) return undefined;
+  const target = path.resolve(agent.cwd, file);
+  const dir = grantedDirs(agent.id).find((d) => insideFolder(d, target));
+  return dir ? { verdict: 'allow', reason: `write inside ${dir} (folder you allowed)`, granted: true } : undefined;
+}
+
+// The folder a write approval card offers to allow for good: the file's own folder, never a root or a security file.
+function grantOffer(agent: AgentConfig, file: unknown): string | undefined {
+  if (typeof file !== 'string' || PROTECTED_FILES.test(file)) return undefined;
+  try {
+    const dir = realResolve(path.dirname(path.resolve(agent.cwd, file))).real;
+    return tooBroad(dir) ? undefined : dir;
+  } catch {
+    return undefined;
+  }
+}
+
 export function classify(agent: AgentConfig, tool: string, input: Record<string, unknown>): Decision {
   const file = input.file_path ?? input.path ?? input.notebook_path;
   if (typeof file === 'string' && SECRET_FILES.test(file)) return { verdict: 'deny', reason: 'secret file' };
@@ -167,14 +189,19 @@ export function classify(agent: AgentConfig, tool: string, input: Record<string,
         if (agent.writeOnly.some((f) => sameFile(agent.cwd, f, target))) return { verdict: 'ask', reason: `write to ${path.relative(agent.cwd, target)} (writeOnly in agents.json, always asks)`, strict: true };
         return { verdict: 'deny', reason: `${agent.id} may only write ${agent.writeOnly.map((f) => path.relative(agent.cwd, f)).join(', ')} in its folder` };
       }
+      const granted = grantedWrite(agent, file);
+      if (granted) return granted;
       const auto = agent.autoWrite.find((dir) => plainSubfolder(agent.cwd, dir) && insideFolder(dir, target));
       if (auto) return { verdict: 'allow', reason: `write inside ${path.relative(agent.cwd, auto)} (autoWrite in agents.json)` };
       // Auto total may approve it for allowFullAuto agents, but never a protected office file.
-      return { verdict: 'ask', reason: `file write inside ${agent.folder} (always asks)`, strict: true, fullOk: agent.allowFullAuto && !PROTECTED_FILES.test(String(file)) };
+      return { verdict: 'ask', reason: `file write inside ${agent.folder} (always asks)`, strict: true, fullOk: agent.allowFullAuto && !PROTECTED_FILES.test(String(file)), grantDir: grantOffer(agent, file) };
     }
     if (typeof file === 'string' && PROTECTED_FILES.test(file)) return { verdict: 'ask', reason: 'changes the office security settings', strict: true };
     if (agent.mode === 'auto-local' && inside) return { verdict: 'allow', reason: 'edit inside own folder' };
-    return inside ? { verdict: 'ask', reason: 'file write', strict: false } : { verdict: 'ask', reason: 'file write outside the agent folder', strict: true };
+    const granted = grantedWrite(agent, file);
+    if (granted) return granted;
+    const grantDir = grantOffer(agent, file);
+    return inside ? { verdict: 'ask', reason: 'file write', strict: false, grantDir } : { verdict: 'ask', reason: 'file write outside the agent folder', strict: true, grantDir };
   }
 
   if (SHELL_TOOLS.has(tool)) {
@@ -234,7 +261,7 @@ export function permissionOptions(agent: AgentConfig, approver: Approver, caseId
     if (d.verdict === 'allow') return { allow: true, message: d.reason };
     if (d.verdict === 'deny') return { allow: false, message: `Blocked by office policy: ${d.reason}.` };
     bus.publish(agent.id, { type: 'status', status: 'waiting_approval', detail: `${tool}: ${d.reason}` }, caseId);
-    const answer = await approver({ agent: agent.id, tool, summary: describeTool(tool, input), reason: d.reason, autoOk: d.strict === false, fullOk: d.strict !== false && d.fullOk === true });
+    const answer = await approver({ agent: agent.id, tool, summary: describeTool(tool, input), reason: d.reason, autoOk: d.strict === false, fullOk: d.strict !== false && d.fullOk === true, grantDir: d.grantDir });
     bus.publish(agent.id, { type: 'status', status: answer.allow ? 'using_tool' : 'thinking', detail: answer.allow ? `${tool} approved` : `${tool} denied` }, caseId);
     return answer.allow
       ? { allow: true, message: 'Approved by the user in the office.' }
@@ -262,6 +289,7 @@ export function permissionOptions(agent: AgentConfig, approver: Approver, caseId
   const canUseTool: CanUseTool = async (tool, input): Promise<PermissionResult> => {
     const d = classify(agent, tool, input);
     if (d.verdict === 'deny') return { behavior: 'deny', message: `Blocked by office policy: ${d.reason}.` };
+    if (d.granted) return { behavior: 'allow', updatedInput: input };
     const answer = await approver({ agent: agent.id, tool, summary: describeTool(tool, input), reason: d.reason === 'read-only tool' ? 'outside the agent folder' : d.reason });
     return answer.allow ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: answer.message || 'Denied by the user.' };
   };

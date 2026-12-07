@@ -5,7 +5,7 @@ import { redact } from './redact.js';
 // The task notebook (tasksFile in agents.json), read and written directly by the board and by the manager's task
 // tools: no specialist agent. Same format and rules as the notebook's own Claude Code assistant:
 // "## Em andamento" / "## A fazer" / "## Concluídas" with lines "- [ ] (P1) Title — prazo: AAAA-MM-DD — ref: X — notes".
-// Completing moves the line to "Concluídas" with the date; nothing is ever deleted or rewritten.
+// Completing moves the line to "Concluídas" with the date; only the board's "Excluir" button deletes a line (remove).
 // Every operation is synchronous (read, change, write), so the board and the manager never interleave inside the
 // server; a change made meanwhile by someone else (an editor, Claude Code) makes the write give up instead of
 // overwriting it.
@@ -278,6 +278,17 @@ export class TaskBoard {
       if (line === lines[t.index].replace(/\s+$/, '')) return { task: t, unchanged: true };
       lines[t.index] = line;
       return { task: parseItem(line, t.section)! };
+    });
+  }
+
+  // Deletes the line of a task (board "Excluir" button only; the manager's tools have no delete). Returns the task removed.
+  remove(id: string): TaskResult {
+    return this.update((lines, tasks) => {
+      const t = tasks.find((x) => x.id === id);
+      if (!t) return { error: STALE };
+      const { index, ...task } = t;
+      lines.splice(index, 1);
+      return { task };
     });
   }
 

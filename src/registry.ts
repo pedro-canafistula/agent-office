@@ -5,6 +5,9 @@ import { z } from 'zod';
 
 export const OFFICE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const MANAGER_ID = 'MANAGER';
+// Ids that were renamed: old cases (sessions.json, data/cases/*.jsonl) and old manager conversations still use them.
+export const LEGACY_AGENT_IDS: Record<string, string> = {};
+export const canonicalAgentId = (id: string): string => LEGACY_AGENT_IDS[id] ?? id;
 
 // Model aliases the office passes to the SDK (it resolves them to the latest Opus / Sonnet).
 export const ModelSchema = z.enum(['opus', 'sonnet']);

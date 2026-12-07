@@ -2,7 +2,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { caseDigest, SUMMARY_MAX, writeSummary } from './caseLog.js';
 import { bus } from './events.js';
-import { MANAGER_ID, ModelSchema, type ModelAlias } from './registry.js';
+import { canonicalAgentId, MANAGER_ID, ModelSchema, type ModelAlias } from './registry.js';
 import type { OfficeContext, TurnResult } from './runner.js';
 
 const MAX_CONTEXT = 800;
@@ -29,7 +29,7 @@ export function createOfficeMcpServer(ctx: OfficeContext, runSpecialist: RunSpec
       model: ModelSchema.optional().describe('"sonnet" (default). Use "opus" only when the user explicitly asked for it; see "Choosing the model".'),
     },
     async ({ agent, task, context, model = 'sonnet' }) => {
-      const id = agent.trim().toUpperCase();
+      const id = canonicalAgentId(agent.trim().toUpperCase());
       if (!ids.includes(id)) {
         return { content: [{ type: 'text', text: `Unknown agent "${agent}". Valid: ${ids.join(', ')}` }], isError: true };
       }
@@ -49,7 +49,8 @@ export function createOfficeMcpServer(ctx: OfficeContext, runSpecialist: RunSpec
       caso: z.string().describe('Case id (or its first 8+ characters) or part of the case title'),
     },
     async ({ caso }) => {
-      const recent: CaseRef[] = ctx.sessions.list().slice(0, RECENT_CASES);
+      // Direct conversations with a specialist are not searched by title (only by id).
+      const recent: CaseRef[] = ctx.sessions.list().filter((c) => c.kind !== 'agent').slice(0, RECENT_CASES);
       const listing = (items: CaseRef[]) => items.map((c) => `- "${c.title}" (id ${c.id.slice(0, 8)}, ${c.updatedAt.slice(0, 10)})`).join('\n');
       const q = norm(caso);
       const current = caseId;

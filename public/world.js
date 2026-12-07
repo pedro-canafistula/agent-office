@@ -5,14 +5,20 @@
 const World = (() => {
   const T = 16;
   const MANAGER = 'MANAGER';
-  // Reception first, the caretaker's closet last, other rooms in the order they appear in agents.json.
+  // Reception first, the janitor's closet last, other rooms in the order they appear in agents.json.
   const ROOM_ORDER = { 'Recepção': 0, 'Zeladoria': 2 };
-  // Small rooms get a single row of desks and no hallway below them (the caretaker's closet).
-  const SMALL = new Set(['Zeladoria']);
+  // The janitor's closet: tile floor, broom, bucket and cart.
+  const CLOSET = 'Zeladoria';
+  // Rooms with no agents, after the agents' rooms, so the bottom row mirrors the top one.
+  const EXTRA_ROOMS = ['Sala 1', 'Sala 2'];
+  // The user's own corner office: left side, full height of the map, glass wall and door to the hallway.
+  // Only you go in: no agent sits there and findPath() skips its tiles for everyone else.
+  const HOME_ROOM = 'Minha sala';
   // MANAGER2..: extra figures for the manager slots (maxManagers), drawn in the reception.
   const SHIRTS = { MANAGER: '#2f6fde', MANAGER2: '#2a9bb8', MANAGER3: '#5566d6', MANAGER4: '#2fae9a', CARETAKER: '#3f7d4e' };
   const SLOT_W = 5, SLOT_H = 4, SLOTS_PER_ROW = 2, ROOMS_PER_ROW = 3, HALL_H = 4;
   const INNER_W = 1 + SLOTS_PER_ROW * SLOT_W;
+  const HOME_W = INNER_W; // inner width of "Minha sala"
   const SPEED = 6 * T; // px per second
   const ANIMATED = new Set(['thinking', 'using_tool', 'waiting_approval']);
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -26,6 +32,7 @@ const World = (() => {
   };
   const WOOD = { kind: 'wood', a: '#b7865a', b: '#a0714a' };
   const TILE = { kind: 'tile', a: '#c7d0d6', b: '#a9b6bf' };
+  const HOME_FLOOR = { kind: 'wood', a: '#6b4a35', b: '#5c3f2d' }; // dark walnut
   const CARPETS = [
     { kind: 'carpet', a: '#4f8f8a', b: '#4a8681' },
     { kind: 'carpet', a: '#6d6f9e', b: '#666895' },
@@ -104,11 +111,15 @@ const World = (() => {
   };
 
   let W = 0, H = 0, grid = [], solid = [], decor = [], rooms = [];
-  // Things you can use with X, like the task board: { id, label, x, y (tile you stand on), box, tag }.
+  // priv: tiles of "Minha sala" (agents never path through them). home: your desk and chair { desk, seat, deskW }.
+  let priv = [], home = null;
+  // Things you can use with X, like the task board: { id, label, x, y (tile you stand on), box, tag, act?, hint? }.
   let spots = [];
   const chars = new Map();
   let user = null, near = null, opts = {};
-  let container, root, canvas, ctx, overlay, hint, bg, front, resizeObs;
+  let container, root, canvas, ctx, overlay, hint, bg, front, resizeObs, visObs;
+  // The page scrolls down to the task board: the map only takes the move keys while it is mostly on screen.
+  let onScreen = true;
   let scale = 1, k = 1;
   let raf = 0, timer = 0, lastT = 0;
   const held = [];
@@ -169,68 +180,127 @@ const World = (() => {
     chars.set(a.id, c);
   }
 
-  function buildMap(agents) {
+  function buildMap(all) {
+    const agents = all.filter((a) => a.room !== HOME_ROOM);
+    if (agents.length < all.length) console.warn(`"${HOME_ROOM}" é só sua: agentes com room "${HOME_ROOM}" ficam fora do mapa.`);
     const rank = (n) => ROOM_ORDER[n] ?? 1;
     const names = [...new Set(agents.map((a) => a.room))].sort((a, b) => rank(a) - rank(b));
+    for (const n of EXTRA_ROOMS) if (!names.includes(n)) names.push(n);
     const perRow = Math.min(names.length, ROOMS_PER_ROW);
     const rows = [];
     for (let i = 0; i < names.length; i += perRow) rows.push(names.slice(i, i + perRow));
     const inRoom = (n) => agents.filter((a) => a.room === n);
-    const small = rows.map((row) => row.every((n) => SMALL.has(n)));
-    const heights = rows.map((row, ri) => 1 + SLOT_H * Math.max(small[ri] ? 1 : 2, ...row.map((n) => Math.ceil(inRoom(n).length / SLOTS_PER_ROW))));
-    const halls = small.map((sm) => (sm ? 0 : HALL_H));
-    W = 1 + perRow * (INNER_W + 1);
+    // Every row has the same geometry (at least two rows of desks).
+    const heights = rows.map((row) => 1 + SLOT_H * Math.max(2, ...row.map((n) => Math.ceil(inRoom(n).length / SLOTS_PER_ROW))));
+    // A hallway between rows, none below the last one (a single row keeps it: it is where you start).
+    const halls = rows.map((_, ri) => (ri < rows.length - 1 || rows.length === 1 ? HALL_H : 0));
+    const X0 = HOME_W + 2; // the other rooms start right of "Minha sala" and its glass wall
+    W = X0 + perRow * (INNER_W + 1);
     H = heights.reduce((sum, h, ri) => sum + 2 + h + 1 + halls[ri], 0) + 1;
     grid = Array.from({ length: H }, () => Array(W).fill('wall'));
     solid = Array.from({ length: H }, () => Array(W).fill(true));
+    priv = Array.from({ length: H }, () => Array(W).fill(false));
     decor = [];
     rooms = [];
     spots = [];
+    home = null;
     chars.clear();
 
-    let y0 = 0, spawn = null;
+    let y0 = 0, spawn = null, carpets = 0, bottom = 0;
+    const hallRows = [];
     rows.forEach((row, ri) => {
       const innerH = heights[ri];
       const oy = y0 + 2, yb = oy + innerH, hy = yb + 1;
+      bottom = yb;
       row.forEach((name, i) => {
-        const ox = 1 + i * (INNER_W + 1);
-        const closet = SMALL.has(name);
-        const floor = name === 'Recepção' ? WOOD : closet ? TILE : CARPETS[rooms.filter((rm) => rm.name !== 'Recepção' && !SMALL.has(rm.name)).length % CARPETS.length];
-        rooms.push({ name, ox, faceY: y0 + 1 });
+        const ox = X0 + i * (INNER_W + 1);
+        const closet = name === CLOSET;
+        const floor = name === 'Recepção' ? WOOD : closet ? TILE : CARPETS[carpets++ % CARPETS.length];
+        // The sign sits on the top wall; rooms below the first row have their hallway door there, so it goes on the bottom wall
+        // instead (moved left of the door when that wall has one too).
+        const signAt = ri > 0 ? { x: ox + (halls[ri] ? 2 : INNER_W / 2), y: yb + 0.5 } : { x: ox + INNER_W / 2, y: y0 + 1.45 };
+        rooms.push({ name, ox, w: INNER_W, faceY: y0 + 1, signX: signAt.x, signY: signAt.y });
         for (let x = ox; x < ox + INNER_W; x++) {
           grid[y0 + 1][x] = 'face';
           for (let y = oy; y < yb; y++) open(x, y, floor);
         }
         for (let x = ox + 4; x <= ox + 6; x++) {
-          if (!small[ri]) open(x, yb, 'hall');
+          if (halls[ri]) open(x, yb, 'hall');
           if (ri > 0) { open(x, y0, 'hall'); open(x, y0 + 1, 'hall'); }
         }
         decor.push({ t: 'window', x: ox + 1, y: y0 + 1, w: 1, h: 1 }, { t: closet ? 'supplies' : 'shelf', x: ox + 8, y: y0 + 1, w: 2, h: 1 });
         addDecor(closet ? 'broom' : 'plant', ox, oy);
         addDecor(closet ? 'bucket' : 'plant', ox + INNER_W - 1, oy);
         const list = inRoom(name);
+        let cart = false;
         for (let s = 0; s < ((innerH - 1) / SLOT_H) * SLOTS_PER_ROW; s++) {
           const sx = ox + 1 + (s % SLOTS_PER_ROW) * SLOT_W, sy = oy + 1 + Math.floor(s / SLOTS_PER_ROW) * SLOT_H;
           if (list[s]) addAgent(list[s], sx, sy);
           else if (name === 'Recepção' && opts.board && !spots.length) {
             addDecor('board', sx, sy, 3);
             spots.push({ id: 'BOARD', label: 'Mural', title: 'Mural de tarefas', x: sx + 1, y: sy + 1, box: [sx * T, sy * T - 12, 3 * T, T + 12] });
-          } else if (closet) { addDecor('cart', sx, sy, 2); addDecor('wetsign', sx + 3, sy + 2); }
-          else if (s % SLOTS_PER_ROW === 0) { addDecor('rug', sx, sy + 1, 3, 2, false); addDecor('sofa', sx, sy, 3); }
+          } else if (closet) {
+            if (!cart) { addDecor('cart', sx, sy, 2); addDecor('wetsign', sx + 3, sy + 2); cart = true; }
+          } else if (s % SLOTS_PER_ROW === 0) { addDecor('rug', sx, sy + 1, 3, 2, false); addDecor('sofa', sx, sy, 3); }
           else addDecor('plant', sx + 1, sy);
         }
       });
-      if (small[ri]) { y0 = hy; return; }
-      for (let y = hy; y < hy + HALL_H; y++) for (let x = 1; x < W - 1; x++) open(x, y, 'hall');
+      if (!halls[ri]) return;
+      for (let y = hy; y < hy + HALL_H; y++) for (let x = X0; x < W - 1; x++) open(x, y, 'hall');
+      hallRows.push(hy);
       const hb = hy + HALL_H - 1;
-      addDecor('plant', 1, hb);
-      addDecor('cooler', 2, hb);
+      addDecor('plant', X0, hb);
+      addDecor('cooler', X0 + 1, hb);
       addDecor('plant', W - 2, hb);
       addDecor('sofa', W - 5, hb, 3);
-      spawn ??= { x: Math.floor(W / 2), y: hy + 1 };
+      spawn ??= { x: Math.floor((X0 + W) / 2), y: hy + 1 };
       y0 = hy + HALL_H;
     });
+    buildHome(bottom, hallRows);
     return spawn;
+  }
+
+  // "Minha sala": columns 1..HOME_W from the top wall to the bottom one, like a corner office. Its wall on the
+  // hallway is glass with a door; floor-to-ceiling windows on the outer wall; executive desk, lounge, bar, meeting table.
+  function buildHome(bottom, hallRows) {
+    const gx = HOME_W + 1; // the wall between "Minha sala" and the other rooms (glass along the hallway)
+    for (let y = 0; y < H; y++) for (let x = 0; x <= gx; x++) priv[y][x] = true;
+    rooms.push({ name: HOME_ROOM, ox: 1, w: HOME_W, faceY: 1, signX: 1 + HOME_W / 2, signY: 1.45 });
+    for (let x = 1; x <= HOME_W; x++) {
+      grid[1][x] = 'face';
+      for (let y = 2; y < bottom; y++) open(x, y, HOME_FLOOR);
+    }
+    hallRows.forEach((hy, i) => {
+      for (let y = hy; y < hy + HALL_H; y++) grid[y][gx] = 'glass';
+      if (i === 0) { open(gx, hy + 1, HOME_FLOOR); open(gx, hy + 2, HOME_FLOOR); } // the door
+    });
+    decor.push({ t: 'sidewin', x: 0, y: 3, w: 1, h: bottom - 5 });
+    decor.push({ t: 'shelf', x: 1, y: 1, w: 2, h: 1 }, { t: 'shelf', x: HOME_W - 2, y: 1, w: 2, h: 1 });
+    // Desk zone: rug, executive desk 5 tiles wide, your chair (X to sit).
+    addDecor('carpet', 3, 2, 7, 6, false);
+    home = { desk: { x: 4, y: 4 }, seat: { x: 6, y: 4 }, deskW: 5 };
+    solid[home.seat.y][home.seat.x] = true;
+    for (let x = home.desk.x; x < home.desk.x + home.deskW; x++) solid[home.desk.y + 1][x] = true;
+    spots.push({
+      id: 'SEAT', label: 'Sentar', title: 'Minha cadeira', x: home.seat.x, y: home.seat.y - 1,
+      box: [home.desk.x * T, (home.seat.y - 1) * T, home.deskW * T, 3 * T], act: toggleSeat,
+      hint: () => 'sentar na sua cadeira',
+    });
+    addDecor('plant', 1, 2);
+    addDecor('plant', HOME_W, 2);
+    if (bottom >= 18) { // lounge: leather sofa, coffee table, armchairs
+      addDecor('carpet', 1, 10, 8, 6, false);
+      addDecor('sofa', 2, 11, 3);
+      addDecor('coffee', 2, 13, 3);
+      addDecor('armchair', 6, 12);
+      addDecor('armchair', 6, 14);
+    }
+    if (bottom >= 25) { // bar and meeting table
+      addDecor('bar', 1, 19, 2);
+      addDecor('table', 5, 20, 3, 2);
+    }
+    addDecor('plant', 1, bottom - 1);
+    addDecor('plant', HOME_W, bottom - 1);
   }
 
   // ---------- static layers ----------
@@ -246,6 +316,13 @@ const World = (() => {
       r(g, x, y, T, 2, C.faceHi);
       r(g, x + T - 1, y + 2, 1, T - 5, C.faceLine);
       r(g, x, y + T - 3, T, 3, C.baseboard);
+      return;
+    }
+    if (kind === 'glass') { // glass wall of "Minha sala" on the hallway
+      r(g, x, y, T, T, C.hall[(tx + ty) % 2]);
+      r(g, x + 4, y, 8, T, 'rgba(143,211,255,.5)');
+      r(g, x + 4, y, 1, T, '#e8edf2'); r(g, x + 11, y, 1, T, '#e8edf2'); r(g, x + 4, y + T - 1, 8, 1, '#e8edf2');
+      r(g, x + 6, y + 3, 1, 5, 'rgba(255,255,255,.6)');
       return;
     }
     if (kind === 'hall') {
@@ -304,7 +381,7 @@ const World = (() => {
     },
   };
 
-  // Caretaker's closet and the task board.
+  // Janitor's closet and the task board.
   Object.assign(DRAW, {
     board(g, x, y) {
       r(g, x + 1, y - 12, 46, 22, '#5e3b26'); r(g, x + 3, y - 10, 42, 18, '#c99a5b');
@@ -343,19 +420,58 @@ const World = (() => {
     },
   });
 
+  // "Minha sala": floor-to-ceiling windows, rug, coffee table, armchair, bar and meeting table.
+  Object.assign(DRAW, {
+    sidewin(g, x, y, w, h) {
+      const L = h * T;
+      r(g, x + 7, y, 7, L, '#8fd3ff'); r(g, x + 7, y, 1, L, '#f2efe6'); r(g, x + 13, y, 1, L, '#f2efe6');
+      for (let i = 0; i <= h; i += 2) r(g, x + 7, y + i * T, 7, 1, '#f2efe6');
+      for (let i = 1; i < h; i += 3) r(g, x + 9, y + i * T + 4, 1, 6, '#d8f1ff');
+    },
+    carpet(g, x, y, w, h) {
+      r(g, x + 2, y + 2, w * T - 4, h * T - 4, '#3d4a63'); r(g, x + 5, y + 5, w * T - 10, h * T - 10, '#55657f');
+      r(g, x + 7, y + 7, w * T - 14, h * T - 14, '#3d4a63'); r(g, x + 8, y + 8, w * T - 16, h * T - 16, '#55657f');
+    },
+    coffee(g, x, y, w) {
+      const L = w * T;
+      r(g, x + 3, y + 3, L - 6, 9, '#2b1a10'); r(g, x + 4, y + 4, L - 8, 6, '#5e3b26');
+      r(g, x + 10, y + 5, 6, 4, '#f2efe6'); r(g, x + L - 14, y + 5, 4, 4, '#3ccf7f');
+    },
+    armchair(g, x, y) {
+      r(g, x + 1, y + 1, 14, 13, C.sofaDark); r(g, x + 3, y + 5, 10, 8, C.sofa); r(g, x + 2, y + 14, 12, 1, C.outline);
+    },
+    bar(g, x, y, w) {
+      const L = w * T;
+      r(g, x + 1, y + 3, L - 2, 12, '#4a2e1e'); r(g, x + 1, y + 3, L - 2, 2, '#6e452d'); r(g, x + L / 2, y + 6, 1, 8, '#2b1a10');
+      const BOTTLES = ['#7a3d00', '#2f6fde', '#3ccf7f', '#d1343e', '#e8a63a'];
+      for (let i = 0; i < 5; i++) { r(g, x + 3 + i * 6, y - 5 + (i % 2), 3, 8, BOTTLES[i]); r(g, x + 4 + i * 6, y - 7 + (i % 2), 1, 2, BOTTLES[i]); }
+    },
+    table(g, x, y, w, h) {
+      const L = w * T, M = h * T;
+      for (let i = 0; i < w; i++) {
+        r(g, x + i * T + 3, y - 7, 10, 7, C.chair); r(g, x + i * T + 4, y - 6, 8, 2, C.chairHi);
+        r(g, x + i * T + 3, y + M, 10, 7, C.chair);
+      }
+      r(g, x + 1, y + 1, L - 2, M - 2, '#5e3b26'); r(g, x + 2, y + 2, L - 4, M - 6, '#8a5a3a');
+      r(g, x + 10, y + 8, 8, 6, '#f4f1e8'); r(g, x + L - 16, y + 10, 5, 5, '#e8e4dc');
+    },
+  });
+
   function drawChair(g, c) {
     const x = c.seat.x * T, y = c.seat.y * T;
     r(g, x + 2, y - 1, 12, 10, C.chair); r(g, x + 3, y, 10, 2, C.chairHi);
   }
+  // Monitor x offset on a desk: just left of the chair (4 px on the agents' 3-tile desks).
+  const monX = (c) => (c.seat.x - c.desk.x) * T - 12;
   function drawDesk(g, c) {
-    const x = c.desk.x * T, top = (c.desk.y + 1) * T - 6, w = 3 * T;
+    const x = c.desk.x * T, top = (c.desk.y + 1) * T - 6, w = (c.deskW ?? 3) * T, m = monX(c);
     r(g, x + 1, top, w - 2, 10, C.desk); r(g, x + 1, top, w - 2, 1, C.deskHi);
     r(g, x + 1, top + 10, w - 2, 6, C.deskDark); r(g, x + 1, top + 16, w - 2, 1, C.deskEdge);
     r(g, x + 2, top + 17, 2, 4, C.deskEdge); r(g, x + w - 4, top + 17, 2, 4, C.deskEdge);
-    r(g, x + 4, top - 9, 13, 10, C.monitor); r(g, x + 9, top + 1, 3, 2, C.monitor);
-    r(g, x + 19, top + 3, 11, 3, '#c9ced6');
-    r(g, x + 31, top + 2, 5, 6, '#f4f1e8');
-    r(g, x + 37, top + 1, 4, 4, '#e8e4dc'); r(g, x + 41, top + 2, 1, 2, '#e8e4dc');
+    r(g, x + m, top - 9, 13, 10, C.monitor); r(g, x + m + 5, top + 1, 3, 2, C.monitor);
+    r(g, x + m + 15, top + 3, 11, 3, '#c9ced6');
+    r(g, x + m + 27, top + 2, 5, 6, '#f4f1e8');
+    r(g, x + m + 33, top + 1, 4, 4, '#e8e4dc'); r(g, x + m + 37, top + 2, 1, 2, '#e8e4dc');
   }
 
   function layer(paint) {
@@ -373,8 +489,12 @@ const World = (() => {
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) drawTile(g, grid[y][x], x, y);
       for (const d of decor) DRAW[d.t](g, d.x * T, d.y * T, d.w, d.h);
       for (const c of chars.values()) drawChair(g, c);
+      if (home) drawChair(g, home);
     });
-    front = layer((g) => { for (const c of chars.values()) drawDesk(g, c); });
+    front = layer((g) => {
+      for (const c of chars.values()) drawDesk(g, c);
+      if (home) drawDesk(g, home);
+    });
   }
 
   // ---------- frame ----------
@@ -422,16 +542,22 @@ const World = (() => {
     ctx.setTransform(k, 0, 0, k, 0, 0);
     ctx.imageSmoothingEnabled = false;
     for (const c of all) if (c.seated) drawChar(c, phase);
+    if (user.seated) drawChar(user, phase);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(front, 0, 0);
     ctx.setTransform(k, 0, 0, k, 0, 0);
-    for (const c of all) r(ctx, c.desk.x * T + 5, (c.desk.y + 1) * T - 14, 11, 7, screenColor(c, phase));
-    for (const c of [...all.filter((c) => !c.seated), user].sort((a, b) => a.y - b.y)) drawChar(c, phase);
+    for (const c of all) r(ctx, c.desk.x * T + monX(c) + 1, (c.desk.y + 1) * T - 14, 11, 7, screenColor(c, phase));
+    // Your monitor lights up while you sit (a fixed color: no extra frames).
+    if (home) r(ctx, home.desk.x * T + monX(home) + 1, (home.desk.y + 1) * T - 14, 11, 7, user.seated ? SCREEN.thinking[1] : SCREEN.idle);
+    const walkers = all.filter((c) => !c.seated);
+    if (!user.seated) walkers.push(user);
+    for (const c of walkers.sort((a, b) => a.y - b.y)) drawChar(c, phase);
     for (const c of all) drawIcon(c, phase);
   }
 
   // ---------- movement ----------
-  function findPath(sx, sy, gx, gy) {
+  // agent: true for anyone but you, who never set foot in "Minha sala".
+  function findPath(sx, sy, gx, gy, agent) {
     if (sx === gx && sy === gy) return [];
     const prev = new Int32Array(W * H).fill(-1);
     const start = sy * W + sx, goal = gy * W + gx;
@@ -443,6 +569,7 @@ const World = (() => {
         const nx = cx + dx, ny = cy + dy, ni = ny * W + nx;
         if (nx < 0 || ny < 0 || nx >= W || ny >= H || prev[ni] !== -1) continue;
         if (solid[ny][nx] && ni !== goal) continue;
+        if (agent && priv[ny][nx]) continue;
         prev[ni] = q[i];
         q.push(ni);
       }
@@ -455,7 +582,7 @@ const World = (() => {
 
   function goTo(c, gx, gy) {
     const from = c.path[0] ?? { x: c.tx, y: c.ty };
-    const p = findPath(from.x, from.y, gx, gy);
+    const p = findPath(from.x, from.y, gx, gy, c !== user);
     if (!p) return;
     c.path = c.path.length ? [c.path[0], ...p] : p;
     if (reduceMotion || document.hidden) {
@@ -474,10 +601,33 @@ const World = (() => {
       if (c.goal === 'home') { c.seated = true; c.dir = 'down'; c.carry = false; }
       else if (c.goal === 'visit') { c.dir = 'up'; c.carry = false; }
       c.goal = null;
+    } else if (c.goal === 'sit') {
+      c.goal = null; // a key or a click on the way leaves you where you stopped
+      if (home && c.tx === home.seat.x && c.ty === home.seat.y) setSeated(true);
     }
     place(c);
     updateNear();
   }
+
+  // Your chair in "Minha sala": X (or a click on the chair/desk) walks there and sits; X, a move key or a click stands up.
+  function setSeated(on) {
+    user.seated = on;
+    if (on) user.dir = 'down';
+    const sp = spots.find((s) => s.id === 'SEAT');
+    if (sp?.tag) sp.tag.textContent = on ? 'Levantar' : sp.label;
+    place(user);
+    setHint();
+    draw();
+  }
+  function toggleSeat() {
+    if (!home) return;
+    if (user.seated) return setSeated(false);
+    user.goal = 'sit';
+    if (!user.path.length && user.tx === home.seat.x && user.ty === home.seat.y) return arrive(user);
+    goTo(user, home.seat.x, home.seat.y);
+  }
+  // A spot does its own action (the chair) or asks the page to open something (the task board).
+  const use = (sp) => (sp.act ? sp.act() : opts.open?.(sp.id));
 
   function stepTo(c, dir) {
     const [dx, dy] = DIRS[dir];
@@ -552,11 +702,20 @@ const World = (() => {
       const d = Math.max(Math.abs(fx - user.tx), Math.abs(fy - user.ty));
       if (d < bd) { bd = d; best = c; }
     }
-    if (best === near) return;
-    near?.tag.classList.remove('near');
-    near = best;
-    near?.tag.classList.add('near');
-    const what = !near ? '' : near.title ? `abrir o ${near.title.toLowerCase()}` : `falar com ${near.id.startsWith(MANAGER) ? 'o gerente' : near.id}`;
+    if (best !== near) {
+      near?.tag.classList.remove('near');
+      near = best;
+      near?.tag.classList.add('near');
+    }
+    setHint();
+  }
+  function setHint() {
+    if (user.seated) {
+      hint.textContent = 'Sentado na sua sala · aperte X, uma seta ou WASD para levantar';
+      hint.classList.add('on');
+      return;
+    }
+    const what = !near ? '' : near.hint ? near.hint() : near.title ? `abrir o ${near.title.toLowerCase()}` : `falar com ${near.id.startsWith(MANAGER) ? 'o gerente' : near.id}`;
     hint.textContent = near ? `Aperte X para ${what}` : HINT_IDLE;
     hint.classList.toggle('on', Boolean(near));
   }
@@ -590,7 +749,7 @@ const World = (() => {
       renderStatic();
     }
     for (const r of rooms) {
-      r.sign.style.transform = `translate(${(r.ox + INNER_W / 2) * T * scale}px, ${(r.faceY + 0.45) * T * scale}px) translate(-50%, -50%)`;
+      r.sign.style.transform = `translate(${r.signX * T * scale}px, ${r.signY * T * scale}px) translate(-50%, -50%)`;
     }
     for (const c of chars.values()) place(c);
     for (const sp of spots) sp.tag.style.transform = `translate(${(sp.x + 0.5) * T * scale}px, ${(sp.y * T - 1) * scale}px) translate(-50%, 0)`;
@@ -602,12 +761,14 @@ const World = (() => {
   function build(target, agents, handlers) {
     opts = handlers; // { open(id), board: show the task board in the reception }
     container = target;
-    const prev = user && { x: user.tx, y: user.ty };
+    const prev = user && { x: user.tx, y: user.ty, seated: user.seated };
     const spawn = buildMap(agents);
-    const start = prev && solid[prev.y]?.[prev.x] === false ? prev : spawn;
+    // A rebuild (reconnect) keeps you where you were, seated or not.
+    const seated = Boolean(prev?.seated && home);
+    const start = seated ? home.seat : prev && solid[prev.y]?.[prev.x] === false ? prev : spawn;
     user = {
       id: 'VOCE', pal: palette('VOCE', '#f08a24'), tx: start.x, ty: start.y, x: start.x * T, y: start.y * T,
-      dir: 'down', path: [], seated: false, step: 0, stepT: 0,
+      dir: 'down', path: [], seated, goal: null, step: 0, stepT: 0,
     };
     near = null;
     bg = null;
@@ -631,10 +792,11 @@ const World = (() => {
       overlay.append(c.bubble, c.tag);
     }
     for (const sp of spots) {
-      sp.tag = el('button', 'w-tag spot', sp.label);
+      sp.tag = el('button', 'w-tag spot', sp.id === 'SEAT' && user.seated ? 'Levantar' : sp.label);
       sp.tag.type = 'button';
       sp.tag.title = sp.title;
-      sp.tag.onclick = () => opts.open?.(sp.id);
+      sp.tag.onclick = () => use(sp);
+      if (sp.id === 'SEAT') sp.tag.style.display = 'none'; // the chair works by X or click; no label on the map
       overlay.append(sp.tag);
     }
     user.tag = el('div', 'w-tag me', 'Você');
@@ -646,6 +808,8 @@ const World = (() => {
       const rect = canvas.getBoundingClientRect();
       const px = ((e.clientX - rect.left) / rect.width) * W * T, py = ((e.clientY - rect.top) / rect.height) * H * T;
       const sp = spotAt(px, py);
+      if (sp?.act) return sp.act();
+      if (user.seated) setSeated(false); // any other click stands you up first
       if (sp) {
         goTo(user, sp.x, sp.y);
         opts.open?.(sp.id);
@@ -669,6 +833,12 @@ const World = (() => {
     resizeObs?.disconnect();
     resizeObs = new ResizeObserver(layout);
     resizeObs.observe(container);
+    visObs?.disconnect();
+    visObs = new IntersectionObserver(([en]) => {
+      onScreen = en.intersectionRatio >= 0.4;
+      if (!onScreen) held.length = 0;
+    }, { threshold: [0, 0.4, 1] });
+    visObs.observe(root);
     layout();
     updateNear();
   }
@@ -727,15 +897,20 @@ const World = (() => {
 
   const typingTarget = (t) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
   document.addEventListener('keydown', (e) => {
-    if (!user || typingTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!user || !onScreen || typingTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
     const d = KEYS[e.key];
     if (d) {
       e.preventDefault();
+      // A key cancels the route of a click: finish the step in progress, then follow the key (update()).
+      if (user.path.length > 1) user.path.length = 1;
+      if (user.seated) setSeated(false);
       if (!held.includes(d)) held.push(d);
       kick();
-    } else if ((e.key === 'x' || e.key === 'X') && near) {
+    } else if ((e.key === 'x' || e.key === 'X') && (near || user.seated)) {
       e.preventDefault();
-      opts.open?.(near.id);
+      if (user.seated) setSeated(false);
+      else if (near.act) near.act();
+      else opts.open?.(near.id);
     }
   });
   document.addEventListener('keyup', (e) => {

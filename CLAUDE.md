@@ -33,24 +33,32 @@ direto pelo mapa (sala Zeladoria) ou pelo gerente, que delega para você o que f
 - `src/server.ts`: HTTP + WebSocket, aprovações (timeout 50 min), casos, histórico.
 - `src/runner.ts`: roda gerente e especialistas pelo Claude Agent SDK (`query`, `resume` por caso).
 - `src/askAgentTool.ts`: ferramenta `ask_agent` do gerente (`MAX_CONTEXT` 800, `MAX_REPLY` 6000).
-- `src/tasks.ts`: caderno de tarefas (`tasksFile`): listar, criar, iniciar, anotar, editar (só pelo mural), concluir (nunca apaga), resumo Hoje,
+- `src/tasks.ts`: caderno de tarefas (`tasksFile`): listar, criar, iniciar, anotar, editar (só pelo mural), concluir, excluir (`remove`, só pelo botão Excluir do mural; as ferramentas do gerente não apagam), resumo Hoje,
   recusa de segredo/IP interno; avisa mudanças por `onTasksChanged`. Usado pelo mural (`add_task`/`complete_task` no
   `server.ts`, sem cartão) e pelas ferramentas do gerente em `src/tasksTool.ts` (servidor MCP `tasks`; cada gravação
   pede aprovação com `autoOk`, então passa no modo auto). Não há agente de tarefas.
+- `src/writeGrants.ts`: pastas que o usuário liberou para escrita de um agente ("Aprovar e liberar esta pasta" no cartão), em `data/writeGrants.json`; `permissions.ts` só vira "allow" depois dos bloqueios (segredo, readonly, writeOnly, fora da pasta no ask-local, arquivos de segurança).
 - `src/permissions.ts`: política allow/ask/deny (hook PreToolUse + `canUseTool`). Um "ask" com `strict` continua
   pedindo no modo auto do caso (`autoCases` em `src/server.ts`, só em memória; aprovações automáticas viram eventos `auto_approved`).
 - `src/events.ts`: barramento de eventos e tradução das mensagens do SDK. `src/redact.ts`: máscara de segredos.
-- `src/sessions.ts`: casos em `data/sessions.json`. `src/caseLog.ts`: histórico de cada caso em `data/cases/<id>.jsonl`
+- `src/sessions.ts`: casos em `data/sessions.json` (`kind: 'agent'` = conversa direta com um especialista: caso próprio, nunca o "atual" do chat do gerente; abre na gaveta, `newAgentCase`, mensagem `chat` com `directNew`). `src/caseLog.ts`: histórico de cada caso em `data/cases/<id>.jsonl`
   (casos antigos são reconstruídos uma vez a partir das conversas em `~/.claude/projects`).
 - `src/usage.ts`: filas FIFO (até `maxManagers` gerentes, um caso por vez em cada especialista, `maxConcurrent` vagas)
   e bloqueio por limite do plano. Vários casos rodam juntos: todo turno e evento leva `caseId`; o "caso atual" é só o
   que a tela mostra. O gerente grava o resumo final do próprio caso (`save_case_summary`, `data/cases/<id>.summary.md`). `src/cli.ts`: versão de terminal.
 - `public/world.js`: mapa em pixel art estilo Gather (canvas 2D, tiles de 16 px, sprites desenhados por código,
   camadas estáticas pré-renderizadas, loop só enquanto alguém anda ou trabalha, nada com a aba escondida).
-  Recepção primeiro, Zeladoria por último, as outras salas na ordem do `agents.json`; salas pequenas em `SMALL`; cores de camisa fixas em `SHIRTS`.
+  Recepção primeiro, Zeladoria (`CLOSET`) e as salas vazias de `EXTRA_ROOMS` por último, as outras salas na ordem do `agents.json`,
+  3 por linha, todas as linhas com a mesma altura e corredor só entre linhas; cores de camisa fixas em `SHIRTS`.
+  `HOME_ROOM` ("Minha sala", `buildHome`): sala só do usuário à esquerda, na altura toda, parede de vidro e porta para o corredor;
+  `priv` faz o `findPath` dos agentes desviar dela; a cadeira é um spot com `act` (`toggleSeat`/`setSeated`, X ou clique).
+  Uma tecla de movimento corta o trajeto de um clique (`keydown`).
   Um boneco de gerente por vaga (`MANAGER`, `MANAGER2`...), só visual: `app.js` liga cada um ao caso da vaga
   (`managerSlots` no estado do servidor, de `UsageGuard.managerSlots()`).
-- `public/app.js`: chat do gerente, gaveta de cada agente, cartões de aprovação, faixa de atividade, mural de tarefas.
+- `public/app.js`: chat do gerente, gaveta de cada agente, cartões de aprovação, faixa de atividade, mural de tarefas
+  (modal `#board` e o mural compacto `#board-dock` abaixo de `.screen`, só leitura, `renderDock`/`onPick`, `office.board.dock`),
+  menu ⋯ do topo (`#top-menu`: capacidade, notificações, mural, log, "Excluir caso…" com dois cliques).
+  O layout mira 1280×~580 px CSS (notebook 1920×1080 a 150%): `.screen` tem `100dvh` e o topo é uma linha de 48 px.
 - `public/chatview.js`: renderização compartilhada por `app.js` e `chat.js` (`renderChat`, `renderMd`, `approvalCard`,
   `wireComposer`); a página que o carrega define `send` e `caseName`.
 - `public/chat.html` + `chat.js` + `chat.css`: chat do gerente de um caso em outra janela (`/chat?case=<id>`, botão ↗).

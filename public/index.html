@@ -8,22 +8,32 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- .screen fills the window (top bar, map, chats); the task board dock sits below it, reached by scrolling. -->
+  <div class="screen">
   <header class="topbar">
     <div class="brand">
       <h1>Escritório de Agentes</h1>
       <span id="conn" class="conn off">desconectado</span>
     </div>
-    <div class="top-actions">
+    <div class="case-bar" role="group" aria-label="Caso">
+      <label for="case-select" class="case-label">Caso</label>
+      <select id="case-select" aria-label="Trocar de caso"></select>
+      <button type="button" id="newcase" class="btn" title="Abrir um caso novo">+ Novo caso</button>
+    </div>
+    <div class="top-right">
       <button type="button" id="tasks-pill" class="pill task-pill" hidden title="Abrir o mural de tarefas"></button>
-      <span id="slots" class="pill" title="Especialistas trabalhando ao mesmo tempo"></span>
-      <label class="case-pick">Caso
-        <select id="case-select" aria-label="Trocar de caso"></select>
-      </label>
-      <button type="button" id="notify-btn" class="btn ghost" aria-pressed="false">Ativar notificações</button>
-      <button type="button" id="auto-toggle" class="btn ghost" aria-pressed="false" title="Aprova sozinho as ações comuns deste caso; clique de novo para subir ao AUTO TOTAL (30 min). Produção, destrutivo, scripts e fora da pasta continuam pedindo.">Modo auto: desligado</button>
-      <button type="button" id="delcase" class="btn ghost" title="Excluir o caso selecionado">Excluir caso</button>
-      <button type="button" id="newcase" class="btn ghost">Novo caso</button>
-      <a href="/log" target="_blank" rel="noopener" class="btn ghost">Log completo</a>
+      <button type="button" id="auto-toggle" class="btn ghost" aria-pressed="false" title="Aprova sozinho as ações comuns deste caso; clique de novo para subir ao AUTO TOTAL (30 min). Produção, destrutivo, scripts e fora da pasta continuam pedindo.">Auto: desligado</button>
+      <details id="top-menu" class="menu">
+        <summary class="btn ghost menu-btn" title="Mais opções" aria-label="Mais opções">⋯</summary>
+        <div class="menu-pop">
+          <p id="slots" class="menu-info"></p>
+          <button type="button" id="notify-btn" class="menu-item" aria-pressed="false">Ativar notificações</button>
+          <button type="button" id="dock-toggle" class="menu-item" aria-pressed="true" title="Mural compacto abaixo do escritório (role a página para ver)">Mural embaixo do mapa</button>
+          <a href="/log" target="_blank" rel="noopener" class="menu-item">Log completo ↗</a>
+          <hr>
+          <button type="button" id="delcase" class="menu-item danger" title="Excluir o caso selecionado (pede um segundo clique)">Excluir caso…</button>
+        </div>
+      </details>
     </div>
   </header>
   <div id="limit-banner" class="banner err" hidden>
@@ -33,8 +43,9 @@
   <div id="banners"></div>
 
   <div class="layout">
-    <div id="auto-badge" class="auto-badge" hidden>⚡ MODO AUTO neste caso</div>
-    <main id="floor" aria-label="Mapa do escritório"></main>
+    <div class="stage">
+      <main id="floor" aria-label="Mapa do escritório"></main>
+    </div>
 
     <aside id="chat1" class="chat" aria-label="Conversa com o gerente">
       <div class="chat-resize" title="Arraste para mudar a largura (duplo clique volta ao padrão)"></div>
@@ -76,6 +87,27 @@
       </form>
     </aside>
   </div>
+  </div>
+
+  <section id="board-dock" class="board-dock" hidden aria-labelledby="dock-title">
+    <div class="dock-head">
+      <h2 id="dock-title">Mural de tarefas</h2>
+      <span id="dock-today" class="dock-today"></span>
+      <button type="button" id="dock-add" class="icon-btn" title="Criar uma tarefa nova direto aqui">+ Nova tarefa</button>
+      <button type="button" id="dock-open" class="icon-btn" title="Abrir o mural completo (clique num cartão para abrir já com a tarefa escolhida)">⤢ Abrir completo</button>
+      <button type="button" id="dock-hide" class="icon-btn" title="Ocultar este mural (volta pelo menu ⋯ do topo; fica salvo neste navegador)">✕ Ocultar</button>
+    </div>
+    <form id="dock-new" class="dock-new" hidden aria-label="Nova tarefa">
+      <input id="dock-title-in" maxlength="200" required placeholder="Título da tarefa (sem senhas, chaves, IPs internos ou nomes de clientes)">
+      <label>Prioridade <select id="dock-prio"><option>P1</option><option selected>P2</option><option>P3</option></select></label>
+      <label>Prazo <input type="date" id="dock-due"></label>
+      <label>Seção <select id="dock-section"><option value="todo">A fazer</option><option value="doing">Em andamento</option></select></label>
+      <button type="submit" class="btn">Criar</button>
+      <button type="button" id="dock-new-cancel" class="btn ghost">Cancelar</button>
+      <p id="dock-msg" class="board-msg" role="status" hidden></p>
+    </form>
+    <div id="dock-list" class="kanban dock-list"></div>
+  </section>
 
   <div id="drawer" class="drawer" hidden role="dialog" aria-modal="false" aria-labelledby="drawer-title">
     <div class="drawer-head">
@@ -84,6 +116,22 @@
         <p id="drawer-sub" class="muted"></p>
       </div>
       <button type="button" id="drawer-close" class="btn ghost" aria-label="Fechar">✕</button>
+    </div>
+    <div class="drawer-bar">
+      <div class="seg" role="group" aria-label="Onde conversar">
+        <button type="button" id="mode-case" class="btn ghost" aria-pressed="true" title="Conversa dentro do caso aberto: o gerente enxerga e o especialista conhece o caso">Dentro do caso</button>
+        <button type="button" id="mode-direct" class="btn ghost" aria-pressed="false" title="Conversa direta: caso próprio (🔧), separado do caso aberto e sem o gerente">Conversa direta</button>
+      </div>
+      <button type="button" id="info-toggle" class="icon-btn" title="Esconde ou mostra Função, Quando usar, Pode alterar e Permissão (fica salvo neste navegador)">Ocultar detalhes</button>
+    </div>
+    <p id="drawer-badge" class="drawer-badge"></p>
+    <div id="direct-opts" class="direct-opts" hidden>
+      <label id="direct-summary-wrap" class="check" title="Envia, junto da primeira mensagem, o resumo e as últimas mensagens do caso aberto"><input type="checkbox" id="direct-summary"> Levar o resumo do caso atual</label>
+      <span id="direct-tools" class="direct-tools">
+        <button type="button" id="direct-new" class="btn ghost" title="Começa outra conversa direta com este especialista">Nova conversa</button>
+        <button type="button" id="direct-auto" class="btn ghost" aria-pressed="false" title="Modo auto só desta conversa direta">Auto: desligado</button>
+        <button type="button" id="direct-del" class="btn deny" title="Exclui esta conversa direta e o histórico dela">Excluir conversa</button>
+      </span>
     </div>
     <dl id="drawer-info" class="info"></dl>
     <section id="aws-panel" class="aws-panel" hidden aria-labelledby="aws-title">
@@ -139,6 +187,7 @@
         <div class="row">
           <button type="button" id="board-edit" class="btn ghost">Editar</button>
           <button type="button" id="board-done" class="btn ghost">Concluir</button>
+          <button type="button" id="board-delete" class="btn deny" title="Apaga a linha da tarefa do caderno">Excluir</button>
           <button type="button" id="board-resume" class="btn" hidden>Continuar de onde parei</button>
           <button type="submit" id="board-start" class="btn">Iniciar com o gerente</button>
         </div>

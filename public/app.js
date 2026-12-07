@@ -15,6 +15,11 @@ const desks = new Map();    // id -> { status }
 const stores = new Map();   // id -> events[]
 const settleTimers = new Map();
 let openAgent = null;
+let drawerMode = 'case';   // "case": talks inside the open case; "direct": its own conversation (a case of kind "agent")
+let drawerCase = null;     // case id of the direct conversation in the drawer (null until its first message opens it)
+let directStore = [];      // events of that direct conversation
+let directWait = false;    // the first message of a direct conversation was sent and its case is not known yet
+const lastDirect = new Map(); // agent id -> its latest direct conversation (this page)
 // Several cases can run at once. The screen shows one (currentCase); events of the others only move the map,
 // the activity strip and their approval cards.
 let currentCase = null;
@@ -174,7 +179,7 @@ function activityRow(a, now) {
     el('span', 'act-time', quiet > 15000 ? `${fmtTime(now - a.since)} · sem novidade há ${fmtTime(quiet)}` : fmtTime(now - a.since)),
   );
   row.title = elsewhere ? `Caso "${caseName(a.cid)}" (clique para abrir): ${a.detail}` : a.detail;
-  row.onclick = () => (a.cid === pane2.cid ? $('chat2-text').focus() : elsewhere ? send({ type: 'switch_case', id: a.cid }) : id === MANAGER ? $('chat-text').focus() : openDrawer(id));
+  row.onclick = () => (a.cid === pane2.cid ? $('chat2-text').focus() : elsewhere ? openCase(a.cid) : id === MANAGER ? $('chat-text').focus() : openDrawer(id));
   return row;
 }
 
@@ -187,7 +192,7 @@ function renderActivity() {
     box.replaceChildren(...rows.map((a) => activityRow(a, now)));
   }
   // "Parar" stops only the open case.
-  for (const b of document.querySelectorAll('.stop')) b.hidden = !caseActive();
+  for (const b of document.querySelectorAll('.stop')) b.hidden = !caseActive(stopCase(b));
   $('chat2-stop').hidden = !pane2.cid || !caseActive(pane2.cid);
   if (activity.size && !activityTimer) activityTimer = setInterval(renderActivity, 1000);
   if (!activity.size && activityTimer) { clearInterval(activityTimer); activityTimer = 0; }
@@ -212,9 +217,11 @@ function chatAppend(node) { paneAppend(pane1, node); }
 const notice = (text) => chatAppend(el('div', 'msg notice', text));
 
 // ---------- drawer (one agent) ----------
+function openAgentDrawer(id) { openDrawer(id); }
 function openDrawer(id) {
   const a = agents.find((x) => x.id === id);
   if (!a) return;
+  if (openAgent !== id) { drawerMode = 'case'; drawerCase = null; directStore = []; } // another specialist: back to "dentro do caso"
   openAgent = id;
   $('drawer-title').textContent = `${a.id} · ${a.name}`;
   $('drawer-sub').textContent = `Sala ${a.room} · pasta ${a.folder}`;
@@ -225,17 +232,102 @@ function openDrawer(id) {
   }
   $('aws-panel').hidden = !a.kiro;
   renderAws();
-  $('drawer-text').placeholder = `Fale direto com ${a.id} (sem passar pelo gerente)`;
-  drawerLog.replaceChildren();
-  let lastText = '';
-  for (const ev of stores.get(id) ?? []) lastText = renderDrawerEvent(ev, lastText);
-  drawerLastText = lastText;
+  syncDetails();
+  renderDrawerMode();
+  refillDrawer();
   drawer.hidden = false;
   drawerLog.scrollTop = drawerLog.scrollHeight;
   $('drawer-text').focus();
 }
 
-function renderDrawerEvent(ev, lastText) {
+function refillDrawer() {
+  drawerLog.replaceChildren();
+  const direct = drawerMode === 'direct';
+  let last = '';
+  for (const ev of direct ? directStore : stores.get(openAgent) ?? []) last = renderDrawerEvent(ev, last, direct);
+  drawerLastText = last;
+  drawerLog.scrollTop = drawerLog.scrollHeight;
+}
+
+// The drawer always says where the conversation goes, so a specialist is never taken for the manager.
+function renderDrawerMode() {
+  const a = agents.find((x) => x.id === openAgent);
+  if (!a) return;
+  const direct = drawerMode === 'direct';
+  $('mode-case').setAttribute('aria-pressed', String(!direct));
+  $('mode-direct').setAttribute('aria-pressed', String(direct));
+  const badge = $('drawer-badge');
+  badge.className = 'drawer-badge ' + (direct ? 'direct' : 'incase');
+  badge.textContent = direct
+    ? (drawerCase
+      ? 'Conversa direta com ' + a.id + ' · caso próprio "' + clip(caseName(drawerCase), 50) + '"; o gerente não participa'
+      : 'Conversa direta com ' + a.id + ' · a primeira mensagem abre um caso próprio (🔧), separado do caso aberto')
+    : 'Dentro do caso "' + clip(caseName(currentCase), 50) + '" · o gerente enxerga esta conversa e ' + a.id + ' conhece o caso';
+  $('direct-opts').hidden = !direct;
+  $('direct-summary-wrap').hidden = !(direct && !drawerCase);
+  $('direct-tools').hidden = !(direct && drawerCase);
+  const auto = Boolean(drawerCase) && autoCases.has(drawerCase);
+  $('direct-auto').textContent = auto ? '⚡ Auto ligado' : 'Auto: desligado';
+  $('direct-auto').classList.toggle('auto-on', auto);
+  $('direct-auto').setAttribute('aria-pressed', String(auto));
+  $('drawer-text').placeholder = direct ? 'Conversa direta com ' + a.id + ' (sem o gerente)' : 'Fale com ' + a.id + ' dentro do caso aberto (sem passar pelo gerente)';
+}
+
+// Shows a direct conversation (caseId) in the drawer, or an empty one that its first message will open (null).
+function setDirect(caseId) {
+  drawerMode = 'direct';
+  drawerCase = caseId;
+  directStore = [];
+  if (caseId) {
+    lastDirect.set(openAgent, caseId);
+    dropCaseToasts(caseId); // its cards are in the drawer now
+    send({ type: 'get_case', caseId });
+  }
+  renderDrawerMode();
+  refillDrawer();
+}
+function openDirect(c) {
+  openDrawer(c.agent);
+  setDirect(c.id);
+}
+// A case of the list or a pop-up: direct conversations open in the drawer, the others switch the manager's chat.
+function openCase(cid) {
+  const c = caseList.find((x) => x.id === cid);
+  if (c?.kind === 'agent' && agents.some((a) => a.id === c.agent)) openDirect(c);
+  else send({ type: 'switch_case', id: cid });
+}
+$('mode-case').onclick = () => {
+  if (drawerMode === 'case') return;
+  drawerMode = 'case'; drawerCase = null; directStore = [];
+  renderDrawerMode();
+  refillDrawer();
+};
+$('mode-direct').onclick = () => {
+  if (drawerMode === 'direct') return;
+  const last = lastDirect.get(openAgent);
+  setDirect(last && caseTitles.has(last) ? last : null);
+  $('drawer-text').focus();
+};
+$('direct-new').onclick = () => { lastDirect.delete(openAgent); setDirect(null); $('drawer-text').focus(); };
+$('direct-auto').onclick = () => {
+  if (!drawerCase) return;
+  if (autoCases.has(drawerCase)) return send({ type: 'auto_mode', caseId: drawerCase, level: 'off' });
+  if (confirm('Ligar o modo auto nesta conversa direta com ' + openAgent + '?\n\nAs aprovações comuns (escritas na pasta do agente, shell sem regra especial) passam sozinhas. Produção, destrutivo, fora da pasta e configurações de segurança continuam pedindo.')) {
+    send({ type: 'auto_mode', caseId: drawerCase, level: 'basic' });
+  }
+};
+$('direct-del').onclick = () => {
+  if (drawerCase && confirm('Excluir esta conversa direta com ' + openAgent + '? O histórico dela é apagado e não dá para desfazer.')) send({ type: 'delete_case', id: drawerCase });
+};
+// "Ocultar detalhes": Função, Quando usar, Pode alterar and Permissão of the specialist. Kept in this browser.
+let detailsHidden = (() => { try { return localStorage.getItem('office.drawer.details') === '0'; } catch { return false; } })();
+function syncDetails() {
+  $('drawer-info').hidden = detailsHidden;
+  $('info-toggle').textContent = detailsHidden ? 'Mostrar detalhes' : 'Ocultar detalhes';
+}
+$('info-toggle').onclick = () => { detailsHidden = !detailsHidden; try { localStorage.setItem('office.drawer.details', detailsHidden ? '0' : '1'); } catch { /* private mode: not kept */ } syncDetails(); };
+
+function renderDrawerEvent(ev, lastText, replay = false) {
   let node = null;
   switch (ev.type) {
     case 'user': node = el('div', 'msg user', userText(ev)); break;
@@ -247,7 +339,7 @@ function renderDrawerEvent(ev, lastText) {
     case 'tool': node = el('div', 'ev tool', `⚙ ${ev.tool}: ${ev.input}`); break;
     case 'tool_result': node = el('div', `ev${ev.isError ? ' err' : ''}`, `↳ ${clip(ev.output, 240)}`); break;
     case 'notice': node = el('div', 'msg notice', ev.text); break;
-    case 'approval': node = approvalCard(ev); break;
+    case 'approval': node = approvalCard(ev, replay); break;
     case 'auto_approved': node = autoLine(ev); break;
     case 'limit': node = el('div', 'msg error', limitText(ev)); break;
     case 'handoff': node = el('div', 'msg small', `Recebeu tarefa do gerente${ev.model ? ` (${ev.model})` : ''}: ${clip(firstLine(ev.task), 90)}`); break;
@@ -261,7 +353,7 @@ function renderDrawerEvent(ev, lastText) {
 }
 let drawerLastText = '';
 
-function closeDrawer() { drawer.hidden = true; openAgent = null; renderAws(); }
+function closeDrawer() { drawer.hidden = true; openAgent = null; drawerMode = 'case'; drawerCase = null; directStore = []; renderAws(); }
 
 // ---------- AWS credentials panel (agent with kiro) ----------
 // The pasted text goes straight to the server in its own message and the field is cleared; the page only ever
@@ -319,15 +411,18 @@ let selectedTask = null;
 let selectedTaskData = null; // the chosen open task as the server sent it (feeds the edit form)
 let pendingEdit = false;     // an "edit_task" was sent and its answer has not come yet
 let pendingNewTask = null; // the last "Nova tarefa" sent, resent with force after confirming a similar one
-function openBoard() {
-  selectTask(null);
+let pendingDockTask = false; // that "Nova tarefa" came from the form in the dock under the map
+// t: a task chosen in the dock under the map, opened already selected.
+function openBoard(t = null) {
+  selectTask(t);
   $('board-new').hidden = true;
   $('board-editform').hidden = true;
   $('board-msg').hidden = true;
   board.hidden = false;
-  $('board-close').focus();
   if (lastTasks) renderTasks(lastTasks);
   else $('board-list').replaceChildren(el('p', 'muted', 'Carregando…'));
+  const sel = t && $('board-list').querySelector('.task[aria-selected="true"]');
+  if (sel) { sel.scrollIntoView({ block: 'nearest' }); sel.focus(); } else $('board-close').focus();
   send({ type: 'get_tasks' });
 }
 function closeBoard() { board.hidden = true; }
@@ -354,7 +449,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refe
 setInterval(() => { if (!document.hidden && lastTasksDay && lastTasksDay !== localDay()) refetchTasks(); }, 60000);
 
 function boardMsg(text, error) {
-  const p = !$('board-editform').hidden ? $('edit-msg') : $('board-new').hidden ? $('board-msg') : $('new-msg');
+  const p = pendingDockTask ? $('dock-msg') : !$('board-editform').hidden ? $('edit-msg') : $('board-new').hidden ? $('board-msg') : $('new-msg');
   p.textContent = text;
   p.className = `board-msg${error ? ' error' : ''}`;
   p.hidden = false;
@@ -392,7 +487,8 @@ function selectTask(t) {
 }
 
 // One card. Open tasks are buttons (click again to unselect); completed ones are only for reading.
-function taskCard(t, today, security) {
+// With onPick (the dock under the map) a click hands the task over instead of selecting it here.
+function taskCard(t, today, security, onPick) {
   const done = t.section === 'done';
   const late = !done && t.due && t.due < today;
   const card = el(done ? 'div' : 'button', `task${late ? ' is-late' : ''}${done ? ' is-done' : ''}`);
@@ -403,7 +499,10 @@ function taskCard(t, today, security) {
   const ref = t.notes.find((n) => /^ref:/i.test(n));
   const closed = t.notes.find((n) => /^concluída em/i.test(n));
   const chips = el('span', 't-chips');
-  if (late) chips.append(el('span', 'late', 'atrasada'));
+  if (late) {
+    const days = Math.round((new Date(`${today}T12:00:00`) - new Date(`${t.due}T12:00:00`)) / 864e5);
+    chips.append(el('span', 'late', `⚠ atrasada há ${days} dia${days === 1 ? '' : 's'}`));
+  }
   if (closed) chips.append(el('span', '', closed));
   if (t.due) chips.append(el('span', '', `prazo ${t.due}`));
   if (t.postponed) chips.append(el('span', 'postponed', `postergada ${t.postponed}x`));
@@ -414,6 +513,10 @@ function taskCard(t, today, security) {
   if (notes) card.append(el('span', 't-notes', clip(notes, 140)));
   if (done) return card;
   card.type = 'button';
+  if (onPick) {
+    card.onclick = () => onPick(t);
+    return card;
+  }
   card.setAttribute('role', 'option');
   card.setAttribute('aria-selected', String(selectedTask === t.id));
   card.onclick = () => {
@@ -439,11 +542,11 @@ function boardColumn(label, tasks, ctx, o = {}) {
   const head = el('h3', '', label);
   head.append(el('span', 'count', o.count ?? String(tasks.length)));
   const cards = el('div', 'kanban-cards');
-  if (!o.readOnly) {
+  if (!o.readOnly && !ctx.onPick) {
     cards.setAttribute('role', 'listbox');
     cards.setAttribute('aria-label', label);
   }
-  if (tasks.length) cards.append(...tasks.map((t) => taskCard(t, ctx.today, ctx.security)));
+  if (tasks.length) cards.append(...tasks.map((t) => taskCard(t, ctx.today, ctx.security, ctx.onPick)));
   else cards.append(el('p', 'muted', o.empty ?? 'Nada aqui.'));
   const col = el('section', `kanban-col${o.cls ? ` ${o.cls}` : ''}`);
   col.append(head, cards);
@@ -456,7 +559,7 @@ function boardColumns(msg, ctx) {
   const late = open.filter((t) => t.due && t.due < ctx.today);
   if (boardView === 'today') {
     const cols = [
-      boardColumn('Atrasadas', late, ctx),
+      boardColumn('Atrasadas', late, ctx, { cls: late.length ? 'has-late' : '' }),
       boardColumn('Vencem hoje', open.filter((t) => t.due === ctx.today), ctx),
       boardColumn('Em andamento, sem prazo para hoje', open.filter((t) => t.section === 'doing' && !(t.due && t.due <= ctx.today)), ctx),
     ];
@@ -466,7 +569,7 @@ function boardColumns(msg, ctx) {
   if (boardView === 'week') {
     const mon = dayAdd(ctx.today, -((new Date(`${ctx.today}T12:00:00`).getDay() + 6) % 7));
     const days = WEEKDAYS.map((_, i) => dayAdd(mon, i));
-    const cols = [boardColumn('Atrasadas', late, ctx)];
+    const cols = [boardColumn('Atrasadas', late, ctx, { cls: late.length ? 'has-late' : '' })];
     days.forEach((day, i) => {
       const tasks = [...open.filter((t) => t.due === day), ...(showDone ? doneAll.filter((t) => doneDay(t) === day) : [])];
       cols.push(boardColumn(`${WEEKDAYS[i]} ${day.slice(8)}/${day.slice(5, 7)}`, tasks, ctx, { cls: day === ctx.today ? 'is-today' : '', empty: '—' }));
@@ -510,10 +613,53 @@ function syncBoardControls() {
   $('board-showdone').checked = showDone;
 }
 for (const b of document.querySelectorAll('.seg [data-view]')) {
-  b.onclick = () => { boardView = b.dataset.view; setBoardPref('view', boardView); syncBoardControls(); if (lastTasks) renderTasks(lastTasks); };
+  b.onclick = () => { boardView = b.dataset.view; setBoardPref('view', boardView); syncBoardControls(); if (lastTasks) { renderTasks(lastTasks); renderDock(lastTasks); } };
 }
-$('board-showdone').onchange = (e) => { showDone = e.target.checked; setBoardPref('showdone', showDone ? '1' : '0'); if (lastTasks) renderTasks(lastTasks); };
+$('board-showdone').onchange = (e) => { showDone = e.target.checked; setBoardPref('showdone', showDone ? '1' : '0'); if (lastTasks) { renderTasks(lastTasks); renderDock(lastTasks); } };
 syncBoardControls();
+
+// Dock under the map: the same columns as the board (same view and "Mostrar concluídas"), only for reading.
+// A click on a card opens the full board with that task chosen. Shown or hidden is kept in this browser.
+const dock = $('board-dock');
+let dockOn = boardPref('dock', '1') === '1';
+function syncDock() {
+  dock.hidden = !hasTasks || !dockOn;
+  $('dock-toggle').hidden = !hasTasks;
+  $('dock-toggle').setAttribute('aria-pressed', String(dockOn));
+  if (!dock.hidden) renderDock(lastTasks);
+}
+function renderDock(msg) {
+  if (dock.hidden) return;
+  const list = $('dock-list');
+  const s = msg?.today;
+  const today = $('dock-today');
+  today.textContent = s?.open ? `Hoje · ${s.open} aberta(s), ${s.doing} em andamento · ${s.late.length ? `${s.late.length} atrasada(s)` : 'nenhuma atrasada'}` : '';
+  today.classList.toggle('late', Boolean(s?.late?.length));
+  if (!msg) return list.replaceChildren(el('p', 'muted', 'Carregando…'));
+  const ctx = { today: s?.today ?? localDay(), security: new Set(s?.security ?? []), onPick: (t) => openBoard(t) };
+  const cols = boardColumns(msg, ctx);
+  list.className = `kanban dock-list view-${boardView}`;
+  list.style.setProperty('--cols', String(cols.length));
+  list.replaceChildren(...cols);
+}
+const setDock = (on) => { dockOn = on; setBoardPref('dock', on ? '1' : '0'); syncDock(); };
+$('dock-hide').onclick = () => setDock(false);
+$('dock-toggle').onclick = () => {
+  setDock(!dockOn);
+  if (dockOn) dock.scrollIntoView({ behavior: 'smooth', block: 'start' }); // show where it went
+};
+$('dock-open').onclick = () => openBoard();
+$('dock-add').onclick = () => {
+  $('dock-new').hidden = false;
+  $('dock-msg').hidden = true;
+  $('dock-title-in').focus();
+};
+$('dock-new-cancel').onclick = () => { $('dock-new').hidden = true; pendingDockTask = false; };
+$('dock-new').onsubmit = (e) => {
+  e.preventDefault();
+  pendingNewTask = { title: $('dock-title-in').value, prio: $('dock-prio').value, due: $('dock-due').value, ref: '', notes: '', section: $('dock-section').value };
+  pendingDockTask = send({ type: 'add_task', task: pendingNewTask });
+};
 
 $('board-close').onclick = closeBoard;
 $('board-approval').onclick = closeBoard;
@@ -521,6 +667,12 @@ board.onclick = (e) => { if (e.target === board) closeBoard(); };
 $('board-done').onclick = () => {
   if (!selectedTask || !confirm(`Mover para "Concluídas" no caderno, com a data de hoje?\n\n${$('board-selected').textContent}`)) return;
   send({ type: 'complete_task', id: selectedTask });
+};
+$('board-delete').onclick = () => {
+  if (!selectedTask || !confirm(`EXCLUIR esta tarefa do caderno? Isso apaga a linha e não dá para desfazer.
+
+${$('board-selected').textContent}`)) return;
+  send({ type: 'delete_task', id: selectedTask });
 };
 $('board-add').onclick = () => {
   $('board-new').hidden = false;
@@ -579,10 +731,11 @@ function onTaskResult(msg) {
   }
   if (msg.ok && pendingNewTask && msg.text.startsWith('Tarefa criada')) {
     pendingNewTask = null;
-    $('board-new').reset();
-    $('board-new').hidden = true;
+    if (pendingDockTask) $('dock-new').reset();
+    else { $('board-new').reset(); $('board-new').hidden = true; }
   }
   boardMsg(msg.text, !msg.ok);
+  pendingDockTask = false;
 }
 // Opens the case where this task was already being worked on, without sending anything to the manager.
 $('board-resume').onclick = () => {
@@ -705,6 +858,7 @@ function onEvent(ev, fromHistory = false) {
   if (live) notifyEvent(ev, cid);
   trackActivity(ev, cid);
   if (ev.type === 'status') onStatus(ev, cid, here);
+  if (drawerCase && cid === drawerCase) return directEvent(ev);
   if (!here) return otherCase(ev, cid);
   store(ev.agent, ev);
   // The specialist's drawer also shows the handoff it received.
@@ -724,9 +878,28 @@ function onEvent(ev, fromHistory = false) {
   if (ev.type === 'approval') updateTitle();
 
   renderChat(ev, pane1);
-  if (openAgent && (ev.agent === openAgent || (ev.type === 'handoff' && ev.to === openAgent))) {
+  if (drawerMode === 'case' && openAgent && (ev.agent === openAgent || (ev.type === 'handoff' && ev.to === openAgent))) {
     drawerLastText = renderDrawerEvent(ev.type === 'handoff' ? { ...ev, agent: ev.to } : ev, drawerLastText);
   }
+}
+
+// Events of the direct conversation shown in the drawer. With the drawer elsewhere, its approvals still show as a pop-up.
+function directEvent(ev) {
+  directStore.push(ev);
+  if (directStore.length > MAX_PER_AGENT) directStore.shift();
+  if (drawerMode === 'direct' && !drawer.hidden) drawerLastText = renderDrawerEvent(ev, drawerLastText);
+  else if (ev.type === 'approval') showToast(ev, ev.caseId ?? drawerCase);
+  if (ev.type === 'approval') updateTitle();
+}
+
+function fillDirect(msg) {
+  directStore = [];
+  for (const ev of msg.history) {
+    if (ev.type === 'approval_resolved') { resolveCards(ev); continue; }
+    if (ev.type === 'approval' && !approvals.has(ev.id)) approvals.set(ev.id, { ev, cards: new Set(), result: null });
+    directStore.push(ev);
+  }
+  if (drawerMode === 'direct') refillDrawer();
 }
 
 // Another case: its approvals still need you, and you get a heads-up when its manager answers. The rest stays in
@@ -764,7 +937,7 @@ function showToast(ev, cid) {
   box.dataset.cid = cid;
   const open = el('button', 'btn ghost', 'Abrir caso');
   open.type = 'button';
-  open.onclick = () => send({ type: 'switch_case', id: cid });
+  open.onclick = () => openCase(cid);
   const card = approvalCard(ev);
   card.querySelector('.row-btns')?.append(open);
   box.append(card);
@@ -817,6 +990,7 @@ function connect() {
       $('banners').replaceChildren(...msg.warnings.map((w) => el('div', 'banner warn', w)));
       buildFloor();
       updateTaskIndicators(); // the map was rebuilt: put the board badge back
+      syncDock();
       refetchTasks();
       chatLog.replaceChildren();
       for (const ev of msg.history) onEvent(ev, true);
@@ -826,14 +1000,26 @@ function connect() {
       for (const ev of msg.live) onEvent(ev);
       // Opening or switching a case starts at the latest message.
       chatLog.scrollTop = chatLog.scrollHeight;
-      if (openAgent) openDrawer(openAgent);
+      if (openAgent) {
+        openDrawer(openAgent);
+        if (drawerCase) send({ type: 'get_case', caseId: drawerCase });
+      }
       live = true;
       updateTitle();
       // 2nd chat: reload its case (events may have been missed). Opening its case in the main chat swaps the two.
       const want = pane2.cid ?? (prev === null ? localStorage.getItem(PANE2_KEY) : null);
       if (want) openSecond(want === currentCase ? prev : want);
+    } else if (msg.type === 'agent_case') {
+      // The server opened the case of a direct conversation started in this drawer.
+      directWait = false;
+      if (drawerMode === 'direct' && openAgent === msg.agent && !drawerCase) {
+        drawerCase = msg.caseId;
+        lastDirect.set(msg.agent, msg.caseId);
+        renderDrawerMode();
+      }
     } else if (msg.type === 'case_history') {
-      fillSecond(msg);
+      if (msg.caseId === drawerCase) fillDirect(msg);
+      else fillSecond(msg);
     } else if (msg.type === 'aws') {
       aws = msg;
       renderAws();
@@ -841,9 +1027,10 @@ function connect() {
       lastTasks = msg.error ? lastTasks : msg;
       lastTasksDay = localDay();
       updateTaskIndicators();
+      renderDock(lastTasks);
       if (!board.hidden) renderTasks(msg);
     } else if (msg.type === 'task_result') {
-      if (!board.hidden) onTaskResult(msg);
+      if (!board.hidden || pendingDockTask) onTaskResult(msg);
     } else if (msg.type === 'event') {
       onEvent(msg.event);
     }
@@ -860,6 +1047,11 @@ function applyState(s) {
   caseList = s.cases;
   caseTitles.clear();
   for (const c of s.cases) caseTitles.set(c.id, c.title);
+  // The direct conversation in the drawer was deleted: back to an empty one.
+  if (drawerCase && !caseTitles.has(drawerCase)) {
+    lastDirect.delete(openAgent);
+    if (openAgent && !drawer.hidden) setDirect(null); else { drawerCase = null; drawerMode = 'case'; }
+  }
   if (pane2.cid && (!caseTitles.has(pane2.cid) || pane2.cid === currentCase)) closeSecond();
   renderSecondSelect();
   renderManagers();
@@ -871,25 +1063,23 @@ function applyState(s) {
     o.selected = c.id === s.currentCase;
     return o;
   }));
-  $('slots').textContent = `até ${s.maxManagers} caso${s.maxManagers > 1 ? 's' : ''} e ${s.maxConcurrent} especialista${s.maxConcurrent > 1 ? 's' : ''} por vez`;
+  $('slots').textContent = `Capacidade: até ${s.maxManagers} caso${s.maxManagers > 1 ? 's' : ''} e ${s.maxConcurrent} especialista${s.maxConcurrent > 1 ? 's' : ''} por vez`;
   renderActivity();
   renderAuto();
+  if (openAgent) renderDrawerMode();
   $('limit-banner').hidden = !s.limit;
   if (s.limit) $('limit-text').textContent = `${limitText(s.limit)} Novos pedidos estão bloqueados.`;
 }
 
-// Auto mode of the open case: button in the top bar, badge on the map and pill in the chat.
+// Auto mode of the open case: button in the top bar, and pill in the chat.
 function renderAuto() {
   const on = autoCases.has(currentCase);
   const full = autoFull.has(currentCase);
   const btn = $('auto-toggle');
-  btn.textContent = full ? '⚡⚡ AUTO TOTAL LIGADO' : on ? '⚡ MODO AUTO LIGADO' : 'Modo auto: desligado';
+  btn.textContent = full ? '⚡⚡ AUTO TOTAL' : on ? '⚡ AUTO LIGADO' : 'Auto: desligado';
   btn.classList.toggle('auto-on', on);
   btn.classList.toggle('auto-full', full);
   btn.setAttribute('aria-pressed', String(on));
-  $('auto-badge').hidden = !on;
-  $('auto-badge').textContent = full ? '⚡⚡ AUTO TOTAL neste caso' : '⚡ MODO AUTO neste caso';
-  $('auto-badge').classList.toggle('auto-full', full);
   $('auto-pill').hidden = !on;
   $('auto-pill').textContent = full ? '⚡⚡ AUTO TOTAL' : '⚡ AUTO';
   $('auto-pill').classList.toggle('auto-full', full);
@@ -943,7 +1133,7 @@ function fillSecond(msg) {
 function renderSecondSelect() {
   if (!pane2.cid) return;
   const list = caseList.length ? caseList : [...caseTitles].map(([id, title]) => ({ id, title }));
-  $('chat2-case').replaceChildren(...list.filter((c) => c.id !== currentCase && !popped.has(c.id)).map((c) => {
+  $('chat2-case').replaceChildren(...list.filter((c) => c.id !== currentCase && !popped.has(c.id) && c.kind !== 'agent').map((c) => {
     const o = el('option', '', `${busyCases.has(c.id) ? '● ' : ''}${c.title}`);
     o.value = c.id;
     o.selected = c.id === pane2.cid;
@@ -954,7 +1144,7 @@ function renderSecondSelect() {
 $('chat2-open').onclick = () => {
   if (pane2.cid) return $('chat2-text').focus();
   // A case that is running first, else the most recent one.
-  const others = caseList.filter((c) => c.id !== currentCase && !popped.has(c.id));
+  const others = caseList.filter((c) => c.id !== currentCase && !popped.has(c.id) && c.kind !== 'agent');
   const pick = others.find((c) => busyCases.has(c.id)) ?? others[0];
   if (pick) openSecond(pick.id);
   else chatAppend(el('div', 'msg small', 'Não há outro caso para abrir. Crie um em "Novo caso"; depois o caso de agora pode ser aberto no 2º chat.'));
@@ -1008,7 +1198,6 @@ function layoutPanes() {
     p.style.order = String((side === 'left' ? -1 : 1) * (i + 1));
     p.style.setProperty('--w', `${Math.min(Math.max(w, PANE_MIN), maxW())}px`);
   });
-  $('auto-badge').style.left = `${floorEl.offsetLeft + 10}px`;
 }
 
 paneEls.forEach((p, i) => {
@@ -1066,11 +1255,19 @@ addEventListener('resize', layoutPanes);
 layoutPanes();
 
 wireComposer('chat-form', 'chat-text', () => MANAGER, () => currentCase, notice);
-wireComposer('drawer-form', 'drawer-text', () => openAgent, () => currentCase, notice);
+// "Conversa direta" without a case yet: the first message asks the server to open one (and to send the case summary, if ticked).
+wireComposer('drawer-form', 'drawer-text', () => openAgent, () => (drawerMode === 'direct' ? drawerCase ?? (directWait ? null : currentCase) : currentCase), notice, () => {
+  if (drawerMode !== 'direct' || drawerCase) return {};
+  directWait = true;
+  setTimeout(() => { directWait = false; }, 5000);
+  return { directNew: true, withSummary: $('direct-summary').checked };
+});
 wireComposer('chat2-form', 'chat2-text', () => MANAGER, () => pane2.cid, notice);
 $('drawer-close').onclick = closeDrawer;
 // Stops the manager and the specialists of the open case only; other cases keep running.
-for (const b of document.querySelectorAll('.stop')) b.onclick = () => send({ type: 'cancel', caseId: currentCase });
+// The drawer's "Parar" stops its direct conversation when one is shown there.
+function stopCase(b) { return b.closest('#drawer') && drawerMode === 'direct' && drawerCase ? drawerCase : currentCase; }
+for (const b of document.querySelectorAll('.stop')) b.onclick = () => send({ type: 'cancel', caseId: stopCase(b) });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (e.target === $('chat-text') && caseActive()) send({ type: 'cancel', caseId: currentCase });
@@ -1114,26 +1311,40 @@ $('auto-toggle').onclick = () => {
   if (ok) send({ type: 'auto_mode', caseId: currentCase, level: 'basic' });
 };
 $('newcase').onclick = () => send({ type: 'new_case' });
-// Two clicks to delete: the first arms the button for a few seconds.
+// Two clicks to delete: the first arms the button for a few seconds (the ⋯ menu stays open meanwhile).
 let delTimer = 0;
 $('delcase').onclick = (e) => {
   const btn = e.currentTarget;
   if (!delTimer) {
-    btn.textContent = 'Confirmar exclusão';
-    btn.classList.add('danger');
+    btn.textContent = `Clique de novo para excluir "${clip(caseName($('case-select').value), 30)}"`;
+    btn.classList.add('armed');
     delTimer = setTimeout(disarmDelete, 4000);
     return;
   }
   disarmDelete();
+  topMenu.open = false;
   send({ type: 'delete_case', id: $('case-select').value });
 };
 function disarmDelete() {
   clearTimeout(delTimer);
   delTimer = 0;
-  $('delcase').textContent = 'Excluir caso';
-  $('delcase').classList.remove('danger');
+  $('delcase').textContent = 'Excluir caso…';
+  $('delcase').classList.remove('armed');
 }
-$('case-select').onchange = (e) => send({ type: 'switch_case', id: e.target.value });
+// ⋯ menu of the top bar: closes on a click outside, on Esc and after choosing an item (except arming "Excluir").
+const topMenu = $('top-menu');
+topMenu.ontoggle = () => { if (!topMenu.open) disarmDelete(); };
+document.addEventListener('click', (e) => { if (topMenu.open && !topMenu.contains(e.target)) topMenu.open = false; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && topMenu.open) { topMenu.open = false; topMenu.querySelector('summary').focus(); } });
+topMenu.querySelector('.menu-pop').addEventListener('click', (e) => {
+  const item = e.target.closest('.menu-item');
+  if (item && item.id !== 'delcase') topMenu.open = false;
+});
+$('case-select').onchange = (e) => {
+  const id = e.target.value;
+  if (caseList.find((c) => c.id === id)?.kind === 'agent') e.target.value = currentCase; // the manager's chat stays on its case
+  openCase(id);
+};
 $('limit-retry').onclick = () => send({ type: 'clear_limit' });
 
 connect();

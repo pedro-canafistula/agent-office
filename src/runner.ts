@@ -165,7 +165,8 @@ export async function runSpecialist(
         }
         const again = ctx.usage.blocked();
         if (again) return { text: again, isError: true };
-        const approver: Approver = (req) => ctx.approver({ ...req, caseId });
+        // direct: the user talks to this specialist (not a handoff from the manager), so its cards stay out of the manager's chat.
+        const approver: Approver = (req) => ctx.approver({ ...req, caseId, direct: !fromManager });
         const options: Options = {
           cwd: agent.cwd,
           // Set here so the "model" of the user's Claude Code settings does not apply to the office.
